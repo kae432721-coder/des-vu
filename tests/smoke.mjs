@@ -103,6 +103,43 @@ check("the collapsed form is much shorter than the caption",
 check("it expands to the full caption on request",
   share.found && share.expandedLength > share.collapsedLength, JSON.stringify(share));
 
+/* ---- the two charts ------------------------------------------------------- */
+
+const charts = await page.evaluate(async () => {
+  document.querySelector('[data-panel="cadence"]').click();
+  await new Promise((r) => setTimeout(r, 600));
+  const stream = document.querySelector("#dv-volume-chart svg");
+  const before = document.querySelector("#dv-volume").hidden;
+  document.querySelector("#dv-volume-table").click();
+  await new Promise((r) => setTimeout(r, 200));
+  const toggled = !document.querySelector("#dv-volume").hidden && before;
+
+  document.querySelector('[data-panel="rhythms"]').click();
+  await new Promise((r) => setTimeout(r, 900));
+  const clock = document.querySelector("#dv-clock svg");
+  return {
+    streamPaths: stream ? stream.querySelectorAll("path").length : 0,
+    streamHits: stream ? stream.querySelectorAll(".dv-g-hit").length : 0,
+    tableToggle: toggled,
+    clockTracks: clock ? clock.querySelectorAll(".dv-g-track").length : 0,
+    clockThem: clock ? clock.querySelectorAll(".dv-g-ring-them").length : 0,
+    clockMe: clock ? clock.querySelectorAll(".dv-g-ring-me").length : 0,
+    facts: document.querySelectorAll(".dv-factrow dd").length
+  };
+});
+
+check("volume stream chart draws two bands and a hover target per period",
+  charts.streamPaths >= 4 && charts.streamHits > 2, JSON.stringify(charts));
+check("the table view is still reachable behind the toggle", charts.tableToggle,
+  JSON.stringify(charts));
+check("radial clock draws all 24 hours, both speakers",
+  charts.clockTracks === 24 && charts.clockThem === 24 && charts.clockMe === 24,
+  JSON.stringify(charts));
+check("clock keeps the summary figures beside it", charts.facts === 4, JSON.stringify(charts));
+
+await page.evaluate(() => document.querySelector('[data-panel="chronicle"]').click());
+await page.waitForTimeout(400);
+
 /* ---- search --------------------------------------------------------------- */
 
 await page.fill("#dv-search", "chai");
