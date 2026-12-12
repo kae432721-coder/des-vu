@@ -91,18 +91,24 @@ hit.
 
 ### Cadence
 
-![Who texted first, and how fast each side replies](docs/cadence.png)
+![Volume over time as a stacked stream, with the table a click away](docs/cadence.png)
 
 Who texted first, measured five ways — first message of the day, and after 3, 6,
 12 or 24 hours of silence. Median, mean and 90th-percentile reply latency.
 Double-texting runs. The longest silences, with the line that broke each one.
+Volume over time is a stacked stream — each band is one speaker, the upper edge
+the total — with the full table one click behind it.
 
 ### Rhythms
 
-![Weekday-by-hour heatmap and topic intensity over time](docs/rhythms.png)
+![The shape of a day: a 24-hour radial clock split between both speakers](docs/rhythms.png)
 
 A 7×24 weekday-by-hour heatmap, topic intensity by month, hour or weekday, and a
 calendar of every day in the archive. The topic list is editable in place.
+
+**The shape of a day** puts the 24 hours on a dial rather than a row, because a
+day is a cycle: each spoke is one hour, split between the two speakers, against
+a faint track showing the busiest hour's reach.
 
 ### Lexicon
 
