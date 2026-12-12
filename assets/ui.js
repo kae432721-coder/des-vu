@@ -63,9 +63,11 @@
 
   /* ---------------------------------------------------------- primitives -- */
 
+  /* A gentler gamma than the usual 0.6: at 0.6 a count of 2 and a count of 17
+     landed on the same step, which defeats the point of a heatmap. */
   function rampIndex(v, max) {
     if (!v) return 0;
-    var f = Math.pow(Math.min(1, v / Math.max(1, max)), 0.6);
+    var f = Math.pow(Math.min(1, v / Math.max(1, max)), 0.8);
     return Math.min(7, Math.max(1, Math.ceil(f * 7)));
   }
 
@@ -333,7 +335,7 @@
     }
     var peek = text.replace(RE_LINK, " ").replace(/\s+/g, " ").trim().slice(0, 80);
     var label = share ? shareLabel(text) : "long message";
-    return '<span class="dv-share">' + esc(label) + "</span>" +
+    return '<span class="dv-share' + (share ? "" : " dv-share--plain") + '">' + esc(label) + "</span>" +
       (peek ? '<span class="dv-share__peek">' + esc(peek) + "…</span>" : "") +
       '<button class="dv-more" data-more="' + i + '">' +
       (share ? "show caption" : "show all") + "</button>";

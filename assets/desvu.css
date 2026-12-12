@@ -58,15 +58,18 @@
   --series-them-soft: rgba(51, 140, 237, 0.18);
   --series-me-soft: rgba(231, 102, 36, 0.18);
 
-  /* sequential ramp A (blue) — low → high, stepped for the dark surface */
+  /* Sequential ramp A (blue), low → high for the dark surface. The low end is
+     extended below the published ramp so a count of 2 recedes toward the
+     background instead of landing on solid navy; the top three steps are light
+     enough to carry dark labels. */
   --seq-a-0: rgba(255, 255, 255, 0.035);
-  --seq-a-1: #0e3d7e;
-  --seq-a-2: #0f4a96;
+  --seq-a-1: #10294a;
+  --seq-a-2: #0e3d7e;
   --seq-a-3: #1757ac;
   --seq-a-4: #2370cd;
   --seq-a-5: #338ced;
-  --seq-a-6: #519ced;
-  --seq-a-7: #84b9f3;
+  --seq-a-6: #6aabf1;
+  --seq-a-7: #9dc8f7;
 
   /* sequential ramp B (orange) — second simultaneous magnitude context */
   --seq-b-0: rgba(255, 255, 255, 0.035);
@@ -1128,6 +1131,9 @@ dialog.dv-modal::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: bl
   opacity: 0.55;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, 28% 22%, 28% 78%, 78% 50%, 28% 22%);
 }
+/* the play mark means "this is a share"; a long typed message is not one */
+.dv-share--plain::before { display: none; }
+
 .dv-share__peek {
   display: block;
   color: var(--text-3);
