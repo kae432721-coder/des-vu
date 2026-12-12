@@ -533,6 +533,148 @@
     if (nav) nav.textContent = (S.hitAt + 1) + "/" + nf(S.hits.length);
   }
 
+
+  /* ========================================================================
+     charts
+     Two shapes, both drawn from figures the panels already computed. SVG with
+     CSS variables, so they theme themselves and need no library.
+     ======================================================================== */
+
+  var reduceMotion = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* Smoothing that cannot overshoot: the control points sit on the horizontal
+     through each end, so a curve never invents a value outside its segment. */
+  function smoothPath(pts) {
+    if (!pts.length) return "";
+    var d = "M" + pts[0][0].toFixed(1) + "," + pts[0][1].toFixed(1);
+    for (var i = 1; i < pts.length; i++) {
+      var p0 = pts[i - 1], p1 = pts[i], dx = (p1[0] - p0[0]) / 3;
+      d += "C" + (p0[0] + dx).toFixed(1) + "," + p0[1].toFixed(1) +
+           " " + (p1[0] - dx).toFixed(1) + "," + p1[1].toFixed(1) +
+           " " + p1[0].toFixed(1) + "," + p1[1].toFixed(1);
+    }
+    return d;
+  }
+
+  function niceCeil(v) {
+    if (v <= 0) return 1;
+    var mag = Math.pow(10, Math.floor(Math.log10(v)));
+    var n = v / mag;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
+  }
+
+  /* Stacked area over time: them on the baseline, me above, total at the top. */
+  function streamChart(rows) {
+    if (rows.length < 2) return '<p class="dv-empty">Not enough months to plot.</p>';
+    var W = 760, H = 230, padL = 46, padR = 14, padT = 14, padB = 26;
+    var iw = W - padL - padR, ih = H - padT - padB;
+    var max = niceCeil(Math.max.apply(null, rows.map(function (r) { return r.all; })));
+    var x = function (i) { return padL + (rows.length === 1 ? iw / 2 : (i / (rows.length - 1)) * iw); };
+    var y = function (v) { return padT + ih - (v / max) * ih; };
+
+    var themPts = rows.map(function (r, i) { return [x(i), y(r.them)]; });
+    var totalPts = rows.map(function (r, i) { return [x(i), y(r.all)]; });
+    var base = padT + ih;
+
+    var themArea = smoothPath(themPts) + "L" + x(rows.length - 1).toFixed(1) + "," + base +
+      "L" + x(0).toFixed(1) + "," + base + "Z";
+    var totalArea = smoothPath(totalPts) + "L" + x(rows.length - 1).toFixed(1) + "," + base +
+      "L" + x(0).toFixed(1) + "," + base + "Z";
+
+    var grid = "", ticks = 4, t;
+    for (t = 0; t <= ticks; t++) {
+      var gv = (max / ticks) * t, gy = y(gv);
+      grid += '<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + gy.toFixed(1) +
+        '" y2="' + gy.toFixed(1) + '" class="dv-g-grid"/>' +
+        '<text x="' + (padL - 8) + '" y="' + (gy + 3.5).toFixed(1) +
+        '" class="dv-g-axis" text-anchor="end">' + nf(Math.round(gv)) + "</text>";
+    }
+
+    var step = Math.max(1, Math.ceil(rows.length / 7)), xlab = "";
+    for (var i = 0; i < rows.length; i += step) {
+      xlab += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 8) +
+        '" class="dv-g-axis" text-anchor="middle">' + esc(rows[i].label) + "</text>";
+    }
+
+    var hot = rows.map(function (r, i) {
+      return '<rect class="dv-g-hit" x="' + (x(i) - iw / (rows.length * 2) - 1).toFixed(1) +
+        '" y="' + padT + '" width="' + (iw / rows.length + 2).toFixed(1) + '" height="' + ih +
+        '" data-tip="<b>' + esc(r.label) + "</b><br>" + esc(S.payload.participants.them) + " " + nf(r.them) +
+        "<br>" + esc(S.payload.participants.me) + " " + nf(r.me) + "<br>total " + nf(r.all) +
+        '" data-month="' + r.key + '"/>';
+    }).join("");
+
+    var anim = reduceMotion ? "" : ' class="dv-g-draw"';
+    return '<svg class="dv-graph" viewBox="0 0 ' + W + " " + H + '" role="img" ' +
+      'aria-label="Messages per month, stacked by speaker">' +
+      grid +
+      '<path d="' + totalArea + '" class="dv-g-fill-me"/>' +
+      '<path d="' + themArea + '" class="dv-g-fill-them"/>' +
+      '<path d="' + smoothPath(totalPts) + '" class="dv-g-line-me"' + anim + "/>" +
+      '<path d="' + smoothPath(themPts) + '" class="dv-g-line-them"' + anim + "/>" +
+      xlab + hot + "</svg>";
+  }
+
+  /* The day is a cycle, so the hours are drawn on a circle rather than a row:
+     each spoke is one hour, split between the two speakers. */
+  function radialClock(them, me) {
+    var size = 300, c = size / 2, r0 = 52, r1 = 138;
+    var max = 1;
+    for (var h = 0; h < 24; h++) max = Math.max(max, them[h] + me[h]);
+
+    function pt(angleDeg, rad) {
+      var a = (angleDeg - 90) * Math.PI / 180;
+      return [(c + rad * Math.cos(a)).toFixed(2), (c + rad * Math.sin(a)).toFixed(2)];
+    }
+    function sector(a0, a1, rin, rout) {
+      var p1 = pt(a0, rout), p2 = pt(a1, rout), p3 = pt(a1, rin), p4 = pt(a0, rin);
+      var large = (a1 - a0) > 180 ? 1 : 0;
+      return "M" + p1 + "A" + rout + "," + rout + " 0 " + large + " 1 " + p2 +
+        "L" + p3 + "A" + rin + "," + rin + " 0 " + large + " 0 " + p4 + "Z";
+    }
+
+    var wedge = 360 / 24, gap = 2.6, spokes = "";
+    for (h = 0; h < 24; h++) {
+      var a0 = h * wedge + gap / 2, a1 = (h + 1) * wedge - gap / 2;
+      var total = them[h] + me[h];
+      // a quiet hour is still an hour: give every spoke a visible floor, or a
+      // count of 2 against a peak of 49 renders as three pixels and disappears
+      var len = total ? Math.max(5, (total / max) * (r1 - r0)) : 0;
+      var split = total ? (them[h] / total) * len : 0;
+      var tip = "<b>" + A.formatClock(h, 0) + "</b><br>" +
+        esc(S.payload.participants.them) + " " + nf(them[h]) + "<br>" +
+        esc(S.payload.participants.me) + " " + nf(me[h]) + "<br>total " + nf(total);
+      // a faint full-length track completes the dial and widens the hit area
+      spokes += '<path d="' + sector(a0, a1, r0, r1) + '" class="dv-g-track" data-tip="' + tip + '"/>';
+      if (split > 0.5) {
+        spokes += '<path d="' + sector(a0, a1, r0, r0 + split) +
+          '" class="dv-g-ring-them" pointer-events="none"/>';
+      }
+      if (len - split > 0.5) {
+        spokes += '<path d="' + sector(a0, a1, r0 + split + (split ? 1 : 0), r0 + len) +
+          '" class="dv-g-ring-me" pointer-events="none"/>';
+      }
+    }
+
+    var labels = "";
+    [0, 3, 6, 9, 12, 15, 18, 21].forEach(function (h) {
+      var p = pt(h * wedge + wedge / 2, r1 + 16);
+      labels += '<text x="' + p[0] + '" y="' + p[1] + '" class="dv-g-axis" ' +
+        'text-anchor="middle" dominant-baseline="middle">' + (h === 0 ? "12a" : h === 12 ? "12p" :
+        h < 12 ? h + "a" : (h - 12) + "p") + "</text>";
+    });
+
+    var peak = S.stats.temporal.peaks;
+    return '<svg class="dv-clock" viewBox="0 0 ' + size + " " + size + '" role="img" ' +
+      'aria-label="Messages by hour of day, split between the two speakers">' +
+      '<circle cx="' + c + '" cy="' + c + '" r="' + r0 + '" class="dv-g-dial"/>' +
+      spokes + labels +
+      '<text x="' + c + '" y="' + (c - 6) + '" class="dv-clock__big" text-anchor="middle">' +
+      esc(peak.hourLabel.replace(":00 ", "")) + "</text>" +
+      '<text x="' + c + '" y="' + (c + 13) + '" class="dv-clock__sub" text-anchor="middle">busiest</text>' +
+      "</svg>";
+  }
+
   /* ========================================================================
      panels
      ======================================================================== */
@@ -612,7 +754,9 @@
         }).join("") + "</tbody></table></div>"
       : '<p class="dv-empty">No silence longer than a day.</p>';
 
-    var volumeHead = seg("volume", [["monthly", "Monthly"], ["yearly", "Yearly"], ["weekly", "Weekly"]], "monthly");
+    var volumeHead = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      seg("volume", [["monthly", "Monthly"], ["yearly", "Yearly"], ["weekly", "Weekly"]], "monthly") +
+      '<button class="dv-btn dv-btn--sm" id="dv-volume-table" aria-pressed="false">Table</button></div>';
 
     $("#dv-panel-cadence .dv-panel__inner").innerHTML =
       '<div class="dv-tiles">' + tiles + "</div>" +
@@ -622,11 +766,17 @@
       card("Reply speed and bursts", "Turn-taking latency, counting replies sent within " + c.replyWindowHours + "h", reply) +
       "</div>" +
       card("Longest silences, and who broke them", "Gaps of a day or more, newest message that ended each one", silences) +
-      card("Volume over time", "Messages and words, split between both sides",
-        legend() + '<div id="dv-volume"></div>', volumeHead);
+      card("Volume over time", "Each band is one speaker; the upper edge is the total",
+        legend() + '<div id="dv-volume-chart"></div><div id="dv-volume" hidden></div>', volumeHead);
 
     renderVolume("monthly");
     bindSeg("#dv-panel-cadence", "volume", renderVolume);
+    on("#dv-volume-table", "click", function () {
+      var showing = $("#dv-volume").hidden;
+      $("#dv-volume").hidden = !showing;
+      $("#dv-volume-chart").hidden = showing;
+      this.setAttribute("aria-pressed", String(showing));
+    });
   }
 
   function tile(label, value, unit, extra) {
@@ -641,7 +791,10 @@
 
   function renderVolume(gran) {
     var v = S.stats.volume;
-    var list = (gran === "yearly" ? v.yearly : gran === "weekly" ? v.weekly : v.monthly).slice().reverse();
+    var ordered = gran === "yearly" ? v.yearly : gran === "weekly" ? v.weekly : v.monthly;
+    var chart = $("#dv-volume-chart");
+    if (chart) chart.innerHTML = streamChart(ordered);
+    var list = ordered.slice().reverse();
     var max = Math.max(1, Math.max.apply(null, list.map(function (x) { return x.all; })));
     var p = S.payload;
     var html = '<div class="dv-table-wrap"><table class="dv-table"><thead><tr><th>Period</th><th>Total</th>' +
@@ -676,7 +829,8 @@
         '<div class="dv-table-wrap" id="dv-cal"></div>' + rampKey("a")) +
       '<div class="dv-two">' +
       card("Peak days", "The busiest single days in the archive", '<div id="dv-peaks"></div>') +
-      card("Rhythm summary", "Where the hours land", '<div id="dv-rhythm-sum"></div>') +
+      card("The shape of a day", "Every hour of the clock, split between both sides",
+        legend() + '<div id="dv-clock"></div><div id="dv-rhythm-sum"></div>') +
       "</div>";
 
     renderCircadian("all");
@@ -776,19 +930,24 @@
 
   function renderRhythmSummary() {
     var t = S.stats.temporal, v = S.stats.volume;
-    var rows = [
-      ["Busiest hour", t.peaks.hourLabel],
-      ["Busiest weekday", t.peaks.weekdayName],
-      ["Between 11pm and 5am", t.peaks.lateNightPct + "% of messages"],
-      ["Between 5am and 11am", t.peaks.morningPct + "% of messages"],
-      ["Conversation sessions", nf(t.sessions.length)],
-      ["First message", v.span.first],
-      ["Latest message", v.span.last]
+    var them = new Array(24).fill(0), me = new Array(24).fill(0);
+    for (var d = 0; d < 7; d++) {
+      for (var h = 0; h < 24; h++) { them[h] += t.grid.them[d][h]; me[h] += t.grid.me[d][h]; }
+    }
+    var clock = $("#dv-clock");
+    if (clock) clock.innerHTML = radialClock(them, me);
+
+    var facts = [
+      ["Busiest day", t.peaks.weekdayName],
+      ["11pm – 5am", t.peaks.lateNightPct + "%"],
+      ["5am – 11am", t.peaks.morningPct + "%"],
+      ["Sessions", nf(t.sessions.length)]
     ];
-    $("#dv-rhythm-sum").innerHTML = '<div class="dv-table-wrap"><table class="dv-table"><tbody>' +
-      rows.map(function (r) {
-        return "<tr><td>" + esc(r[0]) + '</td><td class="dv-table__key">' + esc(r[1]) + "</td></tr>";
-      }).join("") + "</tbody></table></div>";
+    $("#dv-rhythm-sum").innerHTML = '<div class="dv-factrow">' + facts.map(function (f) {
+      return "<div><dt>" + esc(f[0]) + "</dt><dd>" + esc(f[1]) + "</dd></div>";
+    }).join("") + "</div>" +
+      '<p class="dv-card__sub" style="margin:14px 0 0">' + esc(v.span.first) +
+      " — " + esc(v.span.last) + "</p>";
   }
 
   /* ---- lexicon panel ---------------------------------------------------- */
