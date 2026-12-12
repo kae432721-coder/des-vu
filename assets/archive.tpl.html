@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>dés vu — __TITLE__</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90' font-family='Georgia,serif' font-style='italic' fill='%23e0b074'>d</text></svg>">
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div id="dv-app-root"></div>
+<noscript>
+  <div style="padding:40px;font-family:system-ui;max-width:60ch;margin:0 auto">
+    <h1 style="font-family:Georgia,serif;font-style:italic">dés vu</h1>
+    <p>This archive needs JavaScript to render. Everything it needs is inside this one file — there are no
+    network requests — but the page has to run to draw itself.</p>
+  </div>
+</noscript>
+<script id="dv-payload" type="application/json">/*__PAYLOAD__*/</script>
+<script>
+/*__ANALYZE__*/
+</script>
+<script>
+/*__UI__*/
+</script>
+<script>
+(function () {
+  var raw = document.getElementById("dv-payload").textContent;
+  var payload;
+  try { payload = JSON.parse(raw); }
+  catch (e) {
+    document.body.innerHTML = '<p style="padding:40px;font-family:system-ui">This archive file looks damaged — ' +
+      'its embedded data could not be read.</p>';
+    return;
+  }
+  window.DV.boot(payload);
+})();
+</script>
+</body>
+</html>

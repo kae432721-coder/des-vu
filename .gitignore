@@ -1,0 +1,7 @@
+# compiled archives and scratch output
+des_vu_archive.html
+*-archive.html
+payload.json
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,1108 @@
+/* ==========================================================================
+   dés vu — browser runtime
+   Renders a payload + analytics into the archive UI. Shared verbatim by the
+   compiled standalone archive and the drag-and-drop web app.
+   ========================================================================== */
+(function (root, doc) {
+  "use strict";
+
+  var A = root.DesVuAnalytics;
+  var PLAT = ["wp", "ig", "tg"];
+  var PLAT_NAME = { wp: "WhatsApp", ig: "Instagram", tg: "Telegram" };
+  var F_MEDIA = 1, F_DELETED = 2;
+  var SIDE_ME = 1;
+
+  var DV = root.DV = root.DV || {};
+
+  var S = {
+    payload: null,
+    stats: null,
+    mode: "sessions",
+    platform: "all",
+    query: "",
+    hits: [],
+    hitAt: -1,
+    collapsed: new Set(),
+    rows: [],
+    total: 0,
+    measured: new Map(),
+    swap: false,
+    gapHours: 6,
+    panel: "chronicle",
+    raf: false
+  };
+  DV.state = S;
+
+  /* ----------------------------------------------------------------- dom -- */
+
+  function $(sel, ctx) { return (ctx || doc).querySelector(sel); }
+  function $$(sel, ctx) { return Array.prototype.slice.call((ctx || doc).querySelectorAll(sel)); }
+
+  function el(tag, attrs, kids) {
+    var node = doc.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === "class") node.className = attrs[k];
+      else if (k === "text") node.textContent = attrs[k];
+      else if (k === "html") node.innerHTML = attrs[k];
+      else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+      else if (attrs[k] != null) node.setAttribute(k, attrs[k]);
+    }
+    if (kids) kids.forEach(function (c) { if (c) node.appendChild(c); });
+    return node;
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function nf(n) { return (n || 0).toLocaleString(); }
+  function pct(a, b) { return Math.round((a / Math.max(1, b)) * 1000) / 10; }
+
+  /* ---------------------------------------------------------- primitives -- */
+
+  function rampIndex(v, max) {
+    if (!v) return 0;
+    var f = Math.pow(Math.min(1, v / Math.max(1, max)), 0.6);
+    return Math.min(7, Math.max(1, Math.ceil(f * 7)));
+  }
+
+  function rampStep(v, max, ramp) {
+    return "var(--seq-" + ramp + "-" + rampIndex(v, max) + ")";
+  }
+
+  /* data-step lets the stylesheet flip the label ink on the deep end of the
+     ramp, in whichever direction the current theme runs. */
+  function heatCell(v, max, ramp, tip) {
+    var step = rampIndex(v, max);
+    return '<td class="dv-cell" data-step="' + step + '" data-v="' + v +
+      '" style="background:var(--seq-' + ramp + "-" + step + ')" data-tip="' + tip + '">' +
+      (v || "") + "</td>";
+  }
+
+  function splitBar(them, me) {
+    var total = Math.max(1, them + me);
+    var t = (them / total) * 100, m = 100 - t;
+    return '<div class="dv-split" role="img" aria-label="' +
+      esc(them + " from " + S.payload.participants.them + ", " + me + " from " + S.payload.participants.me) +
+      '"><i style="width:' + t.toFixed(1) + '%"></i><i style="width:' + m.toFixed(1) + '%"></i></div>';
+  }
+
+  function splitLabels(them, me) {
+    var total = Math.max(1, them + me);
+    return '<div class="dv-split__labels"><span>' + esc(S.payload.participants.them) + ' ' + nf(them) +
+      ' · ' + pct(them, total) + '%</span><span>' + esc(S.payload.participants.me) + ' ' + nf(me) +
+      ' · ' + pct(me, total) + '%</span></div>';
+  }
+
+  function legend() {
+    return '<div class="dv-legend"><span><i class="dv-swatch-them"></i>' + esc(S.payload.participants.them) +
+      '</span><span><i class="dv-swatch-me"></i>' + esc(S.payload.participants.me) + '</span></div>';
+  }
+
+  /* count-up on first paint, honouring reduced-motion */
+  function countUp(node, value) {
+    var reduce = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce || value < 2) { node.textContent = nf(value); return; }
+    var start = performance.now(), dur = 850;
+    function tick(now) {
+      var p = Math.min(1, (now - start) / dur);
+      var eased = 1 - Math.pow(1 - p, 3);
+      node.textContent = nf(Math.round(value * eased));
+      if (p < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  /* --------------------------------------------------------------- toast -- */
+
+  var toastNode = null, toastTimer = null;
+  function toast(msg) {
+    if (!toastNode) { toastNode = el("div", { class: "dv-toast", role: "status" }); doc.body.appendChild(toastNode); }
+    toastNode.textContent = msg;
+    toastNode.classList.add("is-on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastNode.classList.remove("is-on"); }, 2600);
+  }
+  DV.toast = toast;
+
+  /* ------------------------------------------------------------- tooltip -- */
+
+  var tipNode = null;
+  function initTooltips() {
+    tipNode = el("div", { class: "dv-tip", role: "tooltip" });
+    doc.body.appendChild(tipNode);
+    doc.addEventListener("mouseover", function (e) {
+      var t = e.target.closest && e.target.closest("[data-tip]");
+      if (!t) return;
+      tipNode.innerHTML = t.getAttribute("data-tip");
+      tipNode.classList.add("is-on");
+      place(e);
+    });
+    doc.addEventListener("mousemove", function (e) {
+      if (tipNode.classList.contains("is-on")) place(e);
+    });
+    doc.addEventListener("mouseout", function (e) {
+      if (e.target.closest && e.target.closest("[data-tip]")) tipNode.classList.remove("is-on");
+    });
+    function place(e) {
+      var pad = 14, w = tipNode.offsetWidth, h = tipNode.offsetHeight;
+      var x = Math.min(root.innerWidth - w - 8, e.clientX + pad);
+      var y = e.clientY - h - pad;
+      if (y < 8) y = e.clientY + pad;
+      tipNode.style.left = Math.max(8, x) + "px";
+      tipNode.style.top = y + "px";
+    }
+  }
+
+  /* spotlight cards follow the pointer */
+  function initSpotlight() {
+    doc.addEventListener("pointermove", function (e) {
+      var c = e.target.closest && e.target.closest(".dv-card--spot");
+      if (!c) return;
+      var r = c.getBoundingClientRect();
+      c.style.setProperty("--mx", (e.clientX - r.left) + "px");
+      c.style.setProperty("--my", (e.clientY - r.top) + "px");
+    }, { passive: true });
+  }
+
+  /* ========================================================================
+     chronicle: row model + virtual scroller
+     ======================================================================== */
+
+  var H_DATE = 54, H_SESSION = 44;
+
+  function estimateMsgHeight(text, media) {
+    if (media) return 54;
+    var lines = 0, parts = String(text).split("\n");
+    for (var i = 0; i < parts.length; i++) lines += Math.max(1, Math.ceil(parts[i].length / 52));
+    return 40 + Math.min(lines, 40) * 21;
+  }
+
+  function matches(i) {
+    var q = S.query;
+    if (!q) return true;
+    var m = S.payload.msgs[i];
+    if ((m[5] || "").toLowerCase().indexOf(q) !== -1) return true;
+    if ((S.payload.names[m[2]] || "").toLowerCase().indexOf(q) !== -1) return true;
+    return S.stats.view.dates[i].dateShort.toLowerCase().indexOf(q) !== -1;
+  }
+
+  function rowHeight(r) {
+    var key = r.type === "msg" ? "m" + r.i : r.type === "date" ? "d" + r.iso : "s" + r.sid;
+    var seen = S.measured.get(key);
+    return seen || r.est;
+  }
+
+  function buildRows() {
+    var p = S.payload, st = S.stats, rows = [], hits = [];
+    var lastIso = null, matched = 0;
+
+    function pushDate(i) {
+      var d = st.view.dates[i];
+      if (d.iso === lastIso) return;
+      lastIso = d.iso;
+      rows.push({ type: "date", iso: d.iso, monthKey: d.monthKey, full: d.dateFull, short: d.dateShort, est: H_DATE });
+    }
+    function pushMsg(i) {
+      var m = p.msgs[i];
+      rows.push({ type: "msg", i: i, est: estimateMsgHeight(m[5], m[4] & F_MEDIA) });
+      if (S.query) hits.push(rows.length - 1);
+    }
+
+    if (S.mode === "sessions") {
+      var sessions = st.temporal.sessions;
+      for (var s = 0; s < sessions.length; s++) {
+        var sess = sessions[s];
+        if (S.platform !== "all" && PLAT[sess.plat] !== S.platform) continue;
+        var keep = [];
+        for (var k = 0; k < sess.idx.length; k++) if (matches(sess.idx[k])) keep.push(sess.idx[k]);
+        if (!keep.length) continue;
+        matched += keep.length;
+        pushDate(keep[0]);
+        var collapsed = S.collapsed.has(sess.id);
+        rows.push({
+          type: "session", sid: sess.id, plat: PLAT[sess.plat], count: keep.length,
+          time: st.view.dates[keep[0]].timeLabel, collapsed: collapsed, est: H_SESSION
+        });
+        if (!collapsed) for (var j = 0; j < keep.length; j++) pushMsg(keep[j]);
+      }
+    } else {
+      for (var i = 0; i < p.msgs.length; i++) {
+        if (S.platform !== "all" && PLAT[p.msgs[i][3]] !== S.platform) continue;
+        if (!matches(i)) continue;
+        matched++;
+        pushDate(i);
+        pushMsg(i);
+      }
+    }
+
+    var top = 0;
+    for (var r = 0; r < rows.length; r++) { rows[r].top = top; top += rowHeight(rows[r]); }
+    S.rows = rows;
+    S.total = top + 40;
+    S.hits = hits;
+    if (S.hitAt >= hits.length) S.hitAt = hits.length ? 0 : -1;
+
+    var spacer = $("#dv-spacer");
+    if (spacer) spacer.style.height = S.total + "px";
+    var counter = $("#dv-count");
+    if (counter) counter.textContent = nf(matched) + " shown";
+    var nav = $("#dv-hitpos");
+    if (nav) nav.textContent = S.query ? (hits.length ? (S.hitAt + 1) + "/" + nf(hits.length) : "0/0") : "";
+    paint();
+  }
+  DV.buildRows = buildRows;
+
+  function relayoutFrom(index) {
+    var top = S.rows[index].top;
+    for (var r = index; r < S.rows.length; r++) { S.rows[r].top = top; top += rowHeight(S.rows[r]); }
+    S.total = top + 40;
+    var spacer = $("#dv-spacer");
+    if (spacer) spacer.style.height = S.total + "px";
+  }
+
+  function findStart(scrollTop) {
+    var lo = 0, hi = S.rows.length - 1, best = 0;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (S.rows[mid].top + rowHeight(S.rows[mid]) >= scrollTop) { best = mid; hi = mid - 1; }
+      else lo = mid + 1;
+    }
+    return best;
+  }
+
+  function renderMsg(r) {
+    var p = S.payload, m = p.msgs[r.i], st = S.stats;
+    var side = st.view.side[r.i] === SIDE_ME ? "me" : "them";
+    var d = st.view.dates[r.i];
+    var media = (m[4] & F_MEDIA) !== 0, deleted = (m[4] & F_DELETED) !== 0;
+    var body;
+    if (media) {
+      body = '<span class="dv-bubble__media">attachment — ' + esc(m[5]) + "</span>";
+    } else if (deleted) {
+      body = '<span class="dv-bubble__media">' + esc(m[5]) + "</span>";
+    } else {
+      body = highlight(m[5]);
+    }
+    return '<div class="dv-msg dv-msg--' + side + '" data-i="' + r.i + '">' +
+      '<div class="dv-bubble"><div class="dv-bubble__meta">' +
+      '<span class="dv-bubble__who">' + esc(p.names[m[2]]) + "</span>" +
+      '<span class="dv-bubble__when">' + PLAT[m[3]].toUpperCase() + " · " + esc(d.timeLabel) + "</span>" +
+      '</div><div class="dv-bubble__text">' + body + "</div></div></div>";
+  }
+
+  /* Highlight on the raw string, escaping each fragment, so a query containing
+     & or < still matches (the original searched the escaped HTML). */
+  function highlight(text) {
+    var q = S.query;
+    if (!q) return esc(text);
+    var src = String(text), lower = src.toLowerCase(), out = "", at = 0;
+    while (true) {
+      var hit = lower.indexOf(q, at);
+      if (hit === -1) break;
+      out += esc(src.slice(at, hit)) + '<mark class="dv-hit">' + esc(src.slice(hit, hit + q.length)) + "</mark>";
+      at = hit + q.length;
+    }
+    return out + esc(src.slice(at));
+  }
+
+  function renderRow(r) {
+    if (r.type === "date") {
+      var parts = r.full.split(",");
+      return '<div class="dv-daymark" data-iso="' + r.iso + '"><span class="dv-daychip">' +
+        "<span>" + esc(parts[0]) + "</span><b>" + esc((parts[1] || r.short).trim()) + "</b></span></div>";
+    }
+    if (r.type === "session") {
+      return '<button class="dv-session dv-session--' + r.plat + '" data-sid="' + r.sid +
+        '" aria-expanded="' + (!r.collapsed) + '">' +
+        '<span class="dv-session__caret" aria-hidden="true">▾</span>' +
+        '<span class="dv-tag dv-tag--' + r.plat + '">' + PLAT_NAME[r.plat] + "</span>" +
+        "<span>" + esc(r.time) + "</span>" +
+        '<span class="dv-session__count">' + r.count + " msg" + (r.count === 1 ? "" : "s") + "</span></button>";
+    }
+    return renderMsg(r);
+  }
+
+  function paint() {
+    var vp = $("#dv-viewport"), box = $("#dv-rows");
+    if (!vp || !box) return;
+    if (!S.rows.length) {
+      box.style.transform = "translateY(0)";
+      box.innerHTML = '<div class="dv-empty">No messages match that filter.</div>';
+      return;
+    }
+    var scrollTop = vp.scrollTop, vh = vp.clientHeight || 700;
+    var start = Math.max(0, findStart(scrollTop) - 4);
+    var limit = scrollTop + vh + 600, end = start;
+    while (end < S.rows.length && S.rows[end].top < limit) end++;
+    end = Math.min(S.rows.length, end + 4);
+
+    var html = "";
+    for (var i = start; i < end; i++) html += renderRow(S.rows[i]);
+    box.style.transform = "translateY(" + S.rows[start].top + "px)";
+    box.innerHTML = html;
+
+    measure(start, end, scrollTop, vp);
+    markActiveHit();
+    updateStickyDate(start);
+  }
+  DV.paint = paint;
+
+  /* Estimated heights drift from real ones; measure what was painted, store
+     the truth, and correct the layout (adjusting scrollTop when the change is
+     above the viewport so the content does not jump under the reader). */
+  function measure(start, end, scrollTop, vp) {
+    var kids = $("#dv-rows").children, changedAt = -1, driftAbove = 0;
+    for (var i = 0; i < kids.length; i++) {
+      var r = S.rows[start + i];
+      if (!r) break;
+      var h = kids[i].offsetHeight;
+      if (!h) continue;
+      var key = r.type === "msg" ? "m" + r.i : r.type === "date" ? "d" + r.iso : "s" + r.sid;
+      var prev = rowHeight(r);
+      if (Math.abs(prev - h) > 1) {
+        S.measured.set(key, h);
+        if (changedAt < 0) changedAt = start + i;
+        if (r.top + prev <= scrollTop) driftAbove += h - prev;
+      }
+    }
+    if (changedAt >= 0) {
+      relayoutFrom(changedAt);
+      if (driftAbove) vp.scrollTop = scrollTop + driftAbove;
+    }
+  }
+
+  function updateStickyDate(start) {
+    var chip = $("#dv-sticky");
+    if (!chip) return;
+    for (var i = start; i >= 0; i--) {
+      if (S.rows[i] && S.rows[i].type === "date") {
+        chip.innerHTML = '<span class="dv-daychip"><b>' + esc(S.rows[i].short) + "</b></span>";
+        chip.classList.toggle("is-on", $("#dv-viewport").scrollTop > 60);
+        return;
+      }
+    }
+    chip.classList.remove("is-on");
+  }
+
+  function markActiveHit() {
+    if (S.hitAt < 0 || !S.hits.length) return;
+    var row = S.rows[S.hits[S.hitAt]];
+    if (!row || row.type !== "msg") return;
+    var node = $('#dv-rows [data-i="' + row.i + '"] mark');
+    if (node) node.classList.add("dv-hit--active");
+  }
+
+  function scrollToRow(index, align) {
+    var vp = $("#dv-viewport");
+    if (!vp || !S.rows[index]) return;
+    var target = S.rows[index].top - (align === "center" ? vp.clientHeight / 3 : 8);
+    vp.scrollTop = Math.max(0, target);
+    paint();
+  }
+
+  DV.jumpToIndex = function (msgIndex) {
+    switchPanel("chronicle");
+    var pos = -1;
+    for (var r = 0; r < S.rows.length; r++) {
+      if (S.rows[r].type === "msg" && S.rows[r].i >= msgIndex) { pos = r; break; }
+    }
+    if (pos < 0) return;
+    scrollToRow(pos, "center");
+    var node = $('#dv-rows [data-i="' + S.rows[pos].i + '"] .dv-bubble');
+    if (node) {
+      node.animate(
+        [{ outline: "2px solid var(--accent)" }, { outline: "2px solid transparent" }],
+        { duration: 1600, easing: "ease-out" }
+      );
+    }
+  };
+
+  DV.jumpToMonth = function (monthKey) {
+    switchPanel("chronicle");
+    for (var r = 0; r < S.rows.length; r++) {
+      if (S.rows[r].type === "date" && S.rows[r].monthKey === monthKey) { scrollToRow(r); return; }
+    }
+    toast("No messages in that month with the current filters.");
+  };
+
+  DV.jumpToDate = function (iso) {
+    switchPanel("chronicle");
+    for (var r = 0; r < S.rows.length; r++) {
+      if (S.rows[r].type === "date" && S.rows[r].iso >= iso) { scrollToRow(r); return; }
+    }
+  };
+
+  DV.searchFor = function (word) {
+    var input = $("#dv-search");
+    if (!input) return;
+    input.value = word;
+    S.query = word.toLowerCase();
+    S.hitAt = 0;
+    switchPanel("chronicle");
+    buildRows();
+    if (S.hits.length) scrollToRow(S.hits[0], "center");
+  };
+
+  function stepHit(dir) {
+    if (!S.hits.length) return;
+    S.hitAt = (S.hitAt + dir + S.hits.length) % S.hits.length;
+    scrollToRow(S.hits[S.hitAt], "center");
+    var nav = $("#dv-hitpos");
+    if (nav) nav.textContent = (S.hitAt + 1) + "/" + nf(S.hits.length);
+  }
+
+  /* ========================================================================
+     panels
+     ======================================================================== */
+
+  function switchPanel(id) {
+    S.panel = id;
+    $$(".dv-panel").forEach(function (p) { p.classList.toggle("is-on", p.id === "dv-panel-" + id); });
+    $$(".dv-dock button").forEach(function (b) {
+      b.setAttribute("aria-selected", String(b.dataset.panel === id));
+    });
+    if (id === "chronicle") paint();
+  }
+  DV.switchPanel = switchPanel;
+
+  function card(title, sub, bodyHtml, headExtra) {
+    return '<section class="dv-card dv-card--spot"><div class="dv-card__head"><div>' +
+      '<h2 class="dv-card__title">' + esc(title) + '</h2>' +
+      '<p class="dv-card__sub">' + esc(sub) + "</p></div>" +
+      (headExtra || "") + "</div>" + bodyHtml + "</section>";
+  }
+
+  function seg(name, options, active) {
+    return '<div class="dv-seg" role="tablist" data-seg="' + name + '">' + options.map(function (o) {
+      return '<button role="tab" data-v="' + o[0] + '" aria-selected="' + (o[0] === active) + '">' +
+        esc(o[1]) + "</button>";
+    }).join("") + "</div>";
+  }
+
+  /* ---- cadence panel --------------------------------------------------- */
+
+  function renderCadence() {
+    var st = S.stats, p = S.payload, v = st.volume, c = st.cadence, t = st.temporal;
+    var them = esc(p.participants.them), me = esc(p.participants.me);
+
+    var tiles =
+      tile("Total messages", v.totals.all.messages, "", splitBar(v.totals.them.messages, v.totals.me.messages) +
+        splitLabels(v.totals.them.messages, v.totals.me.messages)) +
+      tile("Active days", v.span.activeDays, "of " + nf(v.span.calendarDays),
+        '<p class="dv-tile__note">' + v.span.consistency + "% of days had a message · " +
+        v.span.perActiveDay + " msgs per active day</p>") +
+      tile("Longest streak", v.streaks.longest.days, "days",
+        '<p class="dv-tile__note">' + esc(v.streaks.longest.start || "") + " → " +
+        esc(v.streaks.longest.end || "") + "</p>") +
+      tile("Words written", v.totals.all.words, "",
+        '<p class="dv-tile__note">' + v.totals.them.avgWords + " vs " + v.totals.me.avgWords +
+        " words per message</p>");
+
+    var initRows = [
+      ["First message of the day", c.firstOfDay],
+      ["After 3h of silence", c.byGap["3h"]],
+      ["After 6h of silence", c.byGap["6h"]],
+      ["After 12h of silence", c.byGap["12h"]],
+      ["After 24h of silence", c.byGap["24h"]]
+    ].map(function (r) {
+      var o = r[1];
+      return '<div><div class="dv-rowstat__top"><b>' + esc(r[0]) + "</b><span>" + nf(o.all) + "×</span></div>" +
+        splitBar(o.them, o.me) + splitLabels(o.them, o.me) + "</div>";
+    }).join("");
+
+    var reply = '<div class="dv-table-wrap"><table class="dv-table"><caption class="dv-sr">Reply speed</caption>' +
+      "<thead><tr><th>Measure</th><th>" + them + "</th><th>" + me + "</th></tr></thead><tbody>" +
+      row3("Median reply", c.reply.them.medianHuman, c.reply.me.medianHuman) +
+      row3("Mean reply", c.reply.them.avgHuman, c.reply.me.avgHuman) +
+      row3("90th percentile", c.reply.them.p90Human, c.reply.me.p90Human) +
+      row3("Replies under a minute", c.reply.them.underMinutePct + "%", c.reply.me.underMinutePct + "%") +
+      row3("Runs of 3+ messages", nf(c.bursts.threePlus.them), nf(c.bursts.threePlus.me)) +
+      row3("Longest unbroken run", nf(c.bursts.longestRun.them), nf(c.bursts.longestRun.me)) +
+      "</tbody></table></div>";
+
+    var silences = c.silences.length
+      ? '<div class="dv-table-wrap"><table class="dv-table"><thead><tr><th>Gap</th><th>Broken by</th>' +
+        "<th>When</th><th>Opening line</th></tr></thead><tbody>" +
+        c.silences.map(function (s) {
+          return '<tr data-jump="' + s.index + '"><td class="dv-table__key">' + esc(s.human) + "</td><td>" +
+            esc(s.side === "me" ? p.participants.me : p.participants.them) + "</td><td>" + esc(s.date) +
+            '</td><td style="white-space:normal">' + esc(s.opening) + "</td></tr>";
+        }).join("") + "</tbody></table></div>"
+      : '<p class="dv-empty">No silence longer than a day.</p>';
+
+    var volumeHead = seg("volume", [["monthly", "Monthly"], ["yearly", "Yearly"], ["weekly", "Weekly"]], "monthly");
+
+    $("#dv-panel-cadence .dv-panel__inner").innerHTML =
+      '<div class="dv-tiles">' + tiles + "</div>" +
+      '<div class="dv-two">' +
+      card("Who texted first", "Initiations across five definitions of a fresh start",
+        legend() + '<div class="dv-rows-stat">' + initRows + "</div>") +
+      card("Reply speed and bursts", "Turn-taking latency inside a " + c.gapHours + "h session window", reply) +
+      "</div>" +
+      card("Longest silences, and who broke them", "Gaps of a day or more, newest message that ended each one", silences) +
+      card("Volume over time", "Messages and words, split between both sides",
+        legend() + '<div id="dv-volume"></div>', volumeHead);
+
+    renderVolume("monthly");
+    bindSeg("#dv-panel-cadence", "volume", renderVolume);
+  }
+
+  function tile(label, value, unit, extra) {
+    return '<div class="dv-card dv-card--spot dv-tile"><div class="dv-tile__label">' + esc(label) + "</div>" +
+      '<div class="dv-tile__value"><span class="dv-num" data-count="' + value + '">0</span>' +
+      (unit ? " <small>" + esc(unit) + "</small>" : "") + "</div>" + (extra || "") + "</div>";
+  }
+
+  function row3(a, b, c) {
+    return "<tr><td>" + esc(a) + "</td><td>" + esc(b) + "</td><td>" + esc(c) + "</td></tr>";
+  }
+
+  function renderVolume(gran) {
+    var v = S.stats.volume;
+    var list = (gran === "yearly" ? v.yearly : gran === "weekly" ? v.weekly : v.monthly).slice().reverse();
+    var max = Math.max(1, Math.max.apply(null, list.map(function (x) { return x.all; })));
+    var p = S.payload;
+    var html = '<div class="dv-table-wrap"><table class="dv-table"><thead><tr><th>Period</th><th>Total</th>' +
+      "<th>" + esc(p.participants.them) + "</th><th>" + esc(p.participants.me) + "</th><th>Words</th>" +
+      "<th>Share</th></tr></thead><tbody>" +
+      list.map(function (x) {
+        return "<tr" + (x.key.indexOf("-") > 0 && gran === "monthly" ? ' data-month="' + x.key + '"' : "") + ">" +
+          '<td class="dv-table__key">' + esc(x.label) + "</td><td><b>" + nf(x.all) + "</b></td><td>" +
+          nf(x.them) + "</td><td>" + nf(x.me) + "</td><td>" + nf(x.words) + '</td><td style="width:140px">' +
+          '<div class="dv-split" style="width:' + Math.max(8, (x.all / max) * 100).toFixed(0) + '%">' +
+          '<i style="width:' + pct(x.them, x.all) + '%"></i><i style="width:' + pct(x.me, x.all) + '%"></i>' +
+          "</div></td></tr>";
+      }).join("") + "</tbody></table></div>";
+    $("#dv-volume").innerHTML = html;
+  }
+
+  /* ---- rhythms panel --------------------------------------------------- */
+
+  function renderRhythms() {
+    var st = S.stats, t = st.temporal;
+    var head = seg("circ", [["all", "Both"], ["them", esc(S.payload.participants.them)], ["me", esc(S.payload.participants.me)]], "all");
+    var topicHead = seg("topic", [["monthly", "By month"], ["hourly", "By hour"], ["weekday", "By weekday"]], "monthly");
+
+    $("#dv-panel-rhythms .dv-panel__inner").innerHTML =
+      card("When you talk", "Messages by weekday and hour of day — darker means busier",
+        '<div id="dv-circ" class="dv-table-wrap"></div>' + rampKey("a"), head) +
+      card("What you talk about", "Topic intensity; each row is a theme, each column a slice of time",
+        '<div id="dv-topics" class="dv-table-wrap"></div>' + rampKey("b"), topicHead) +
+      card("Every day at a glance", "One square per calendar day across the whole archive",
+        '<div class="dv-table-wrap" id="dv-cal"></div>' + rampKey("a")) +
+      '<div class="dv-two">' +
+      card("Peak days", "The busiest single days in the archive", '<div id="dv-peaks"></div>') +
+      card("Rhythm summary", "Where the hours land", '<div id="dv-rhythm-sum"></div>') +
+      "</div>";
+
+    renderCircadian("all");
+    renderTopics("monthly");
+    renderCalendar();
+    renderPeaks();
+    renderRhythmSummary();
+    bindSeg("#dv-panel-rhythms", "circ", renderCircadian);
+    bindSeg("#dv-panel-rhythms", "topic", renderTopics);
+  }
+
+  function rampKey(ramp) {
+    var cells = "";
+    for (var i = 0; i <= 7; i++) cells += '<i style="background:var(--seq-' + ramp + "-" + i + ')"></i>';
+    return '<div class="dv-ramp" style="margin-top:12px"><span>fewer</span>' + cells + "<span>more</span></div>";
+  }
+
+  function renderCircadian(which) {
+    var t = S.stats.temporal, grid = t.grid[which] || t.grid.all;
+    var max = 1;
+    grid.forEach(function (r) { r.forEach(function (v) { if (v > max) max = v; }); });
+    var head = "<tr><th class='dv-matrix__rowh'>Day</th>";
+    for (var h = 0; h < 24; h++) head += "<th>" + h + "</th>";
+    head += "</tr>";
+    var body = grid.map(function (r, i) {
+      return "<tr><th class='dv-matrix__rowh'>" + t.dayNames[i].slice(0, 3) + "</th>" + r.map(function (v, h) {
+        return heatCell(v, max, "a",
+          "<b>" + t.dayNames[i] + " " + A.formatClock(h, 0) + "</b><br>" + nf(v) + " messages");
+      }).join("") + "</tr>";
+    }).join("");
+    $("#dv-circ").innerHTML = '<table class="dv-table dv-matrix"><thead>' + head + "</thead><tbody>" + body + "</tbody></table>";
+  }
+
+  function renderTopics(mode) {
+    var tp = S.stats.topics;
+    if (!tp.list.length) { $("#dv-topics").innerHTML = '<p class="dv-empty">No topics matched.</p>'; return; }
+    var cols, headers;
+    if (mode === "hourly") {
+      cols = function (t) { return t.hourly; };
+      headers = Array.from({ length: 24 }, function (_, h) { return String(h); });
+    } else if (mode === "weekday") {
+      cols = function (t) { return t.weekday; };
+      headers = S.stats.temporal.dayNames.map(function (d) { return d.slice(0, 3); });
+    } else {
+      cols = function (t) { return t.monthly; };
+      headers = tp.months.map(function (m) { return m.label; });
+    }
+    var max = 1;
+    tp.list.forEach(function (t) { cols(t).forEach(function (v) { if (v > max) max = v; }); });
+
+    var head = "<tr><th class='dv-matrix__rowh'>Topic</th><th>Split</th>" +
+      headers.map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") + "</tr>";
+    var body = tp.list.map(function (t) {
+      return "<tr><th class='dv-matrix__rowh'>" + esc(t.topic) + " <small>(" + nf(t.all) + ")</small></th>" +
+        '<td class="dv-matrix__split">' + splitBar(t.them, t.me) + "</td>" +
+        cols(t).map(function (v, i) {
+          return heatCell(v, max, "b",
+            "<b>" + esc(t.topic) + "</b><br>" + esc(headers[i]) + " · " + nf(v) + " messages");
+        }).join("") + "</tr>";
+    }).join("");
+    $("#dv-topics").innerHTML = legend() +
+      '<table class="dv-table dv-matrix"><thead>' + head + "</thead><tbody>" + body + "</tbody></table>";
+  }
+
+  function renderCalendar() {
+    var daily = S.stats.volume.daily;
+    var keys = Array.from(daily.keys()).sort();
+    if (!keys.length) return;
+    var max = 1;
+    daily.forEach(function (v) { if (v.all > max) max = v.all; });
+
+    var start = new Date(keys[0] + "T00:00:00Z");
+    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+    var end = new Date(keys[keys.length - 1] + "T00:00:00Z");
+    var html = '<div class="dv-cal">';
+    for (var d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+      var iso = d.toISOString().slice(0, 10);
+      var rec = daily.get(iso);
+      var v = rec ? rec.all : 0;
+      html += '<i class="dv-cal__d" style="background:' + rampStep(v, max, "a") +
+        '" data-tip="<b>' + iso + "</b><br>" + nf(v) + ' messages" data-date="' + iso + '"></i>';
+    }
+    $("#dv-cal").innerHTML = html + "</div>";
+  }
+
+  function renderPeaks() {
+    var v = S.stats.volume, p = S.payload;
+    $("#dv-peaks").innerHTML = legend() + '<div class="dv-table-wrap"><table class="dv-table"><thead><tr>' +
+      "<th>Date</th><th>Total</th><th>" + esc(p.participants.them) + "</th><th>" + esc(p.participants.me) +
+      "</th><th>Share</th></tr></thead><tbody>" +
+      v.topDays.map(function (d) {
+        return '<tr data-date="' + d.iso + '"><td class="dv-table__key">' + esc(d.label) + "</td><td><b>" +
+          nf(d.all) + "</b></td><td>" + nf(d.them) + "</td><td>" + nf(d.me) + '</td><td style="width:110px">' +
+          splitBar(d.them, d.me) + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+
+  function renderRhythmSummary() {
+    var t = S.stats.temporal, v = S.stats.volume;
+    var rows = [
+      ["Busiest hour", t.peaks.hourLabel],
+      ["Busiest weekday", t.peaks.weekdayName],
+      ["Between 11pm and 5am", t.peaks.lateNightPct + "% of messages"],
+      ["Between 5am and 11am", t.peaks.morningPct + "% of messages"],
+      ["Conversation sessions", nf(t.sessions.length)],
+      ["First message", v.span.first],
+      ["Latest message", v.span.last]
+    ];
+    $("#dv-rhythm-sum").innerHTML = '<div class="dv-table-wrap"><table class="dv-table"><tbody>' +
+      rows.map(function (r) {
+        return "<tr><td>" + esc(r[0]) + '</td><td class="dv-table__key">' + esc(r[1]) + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+
+  /* ---- lexicon panel ---------------------------------------------------- */
+
+  function renderLexicon() {
+    var lx = S.stats.lexical, p = S.payload;
+    var chips = lx.topWords.slice(0, 40).map(function (w) {
+      return '<button class="dv-chip" data-word="' + esc(w.word) + '" data-tip="' + esc(p.participants.them) +
+        " " + w.them + " · " + esc(p.participants.me) + " " + w.me + '"><span>' + esc(w.word) +
+        "</span><em>" + nf(w.count) + "</em></button>";
+    }).join("");
+
+    var emoji = lx.emoji.length
+      ? lx.emoji.map(function (e) {
+          return '<button class="dv-chip" data-word="' + esc(e.emoji) + '"><span style="font-size:1.2em">' +
+            esc(e.emoji) + "</span><em>" + nf(e.count) + "</em></button>";
+        }).join("")
+      : '<p class="dv-empty">No emoji in this archive.</p>';
+
+    $("#dv-panel-lexicon .dv-panel__inner").innerHTML =
+      card("Most used words", "Stopwords removed, 3 letters and up — click a word to find it in the chronicle",
+        '<div class="dv-chips">' + chips + "</div>") +
+      '<div class="dv-two">' +
+      card("Signature words — " + p.participants.them, "Words this side reaches for far more than the other",
+        sigTable(lx.signature.them)) +
+      card("Signature words — " + p.participants.me, "Words this side reaches for far more than the other",
+        sigTable(lx.signature.me)) +
+      "</div>" +
+      '<div class="dv-two">' +
+      card("Emoji", nf(lx.emojiTotal) + " used in total", '<div class="dv-chips">' + emoji + "</div>") +
+      card("Common pairs", "The two-word phrases that recur most", barList(lx.phrases, "phrase")) +
+      "</div>" +
+      card("Vocabulary", "Distinct words used by each side",
+        '<div class="dv-table-wrap"><table class="dv-table"><tbody>' +
+        "<tr><td>Across the archive</td><td class='dv-table__key'>" + nf(lx.vocabulary.all) + "</td></tr>" +
+        "<tr><td>" + esc(p.participants.them) + "</td><td class='dv-table__key'>" + nf(lx.vocabulary.them) + "</td></tr>" +
+        "<tr><td>" + esc(p.participants.me) + "</td><td class='dv-table__key'>" + nf(lx.vocabulary.me) + "</td></tr>" +
+        "</tbody></table></div>");
+  }
+
+  function sigTable(list) {
+    if (!list.length) return '<p class="dv-empty">Not enough text yet.</p>';
+    return '<div class="dv-table-wrap"><table class="dv-table"><thead><tr><th>Word</th><th>Used</th>' +
+      "<th>Other side</th><th>Affinity</th></tr></thead><tbody>" +
+      list.map(function (w) {
+        return '<tr data-word="' + esc(w.word) + '"><td class="dv-table__key">' + esc(w.word) + "</td><td>" +
+          nf(w.count) + "</td><td>" + nf(w.other) + "</td><td>×" + w.affinity + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+
+  function barList(items, key) {
+    if (!items.length) return '<p class="dv-empty">Nothing here yet.</p>';
+    var max = items[0].count;
+    return '<div class="dv-bars">' + items.slice(0, 14).map(function (it) {
+      return '<div class="dv-bar__row"><span class="dv-bar__label">' + esc(it[key]) + "</span>" +
+        '<span class="dv-bar__track"><span class="dv-bar__fill" style="width:' +
+        Math.max(3, (it.count / max) * 100).toFixed(1) + '%"></span></span>' +
+        '<span class="dv-bar__val">' + nf(it.count) + "</span></div>";
+    }).join("") + "</div>";
+  }
+
+  /* ---- sources panel ---------------------------------------------------- */
+
+  function renderSources() {
+    var p = S.payload, t = S.stats.temporal;
+    var plats = PLAT.filter(function (k) { return t.platforms[k]; }).map(function (k) {
+      return '<span class="dv-tag dv-tag--' + k + '">' + PLAT_NAME[k] + " · " + nf(t.platforms[k]) + "</span>";
+    }).join(" ");
+
+    var senders = Object.keys(p.participants.senderCounts || {}).map(function (s) {
+      var mine = (p.participants.myRaw || []).indexOf(s.toLowerCase()) !== -1;
+      return "<tr><td class='dv-table__key'>" + esc(s) + "</td><td>" + nf(p.participants.senderCounts[s]) +
+        "</td><td>" + (mine ? esc(p.participants.me) : esc(p.participants.them)) + "</td></tr>";
+    }).join("");
+
+    $("#dv-panel-sources .dv-panel__inner").innerHTML =
+      card("Platforms merged", "Unique messages kept per app after deduplication",
+        '<div class="dv-chips">' + (plats || "—") + "</div>") +
+      card("Files ingested", "Overlapping backups are reconciled by content, not filename",
+        '<div class="dv-table-wrap"><table class="dv-table"><thead><tr><th>File</th><th>Parsed</th>' +
+        "<th>Kept</th><th>Duplicates</th><th>Notes</th></tr></thead><tbody>" +
+        (p.bundles || []).map(function (b) {
+          var note = b.error ? "⚠ " + esc(b.error)
+            : (b.order ? b.order + " dates" : "") + (b.skipped ? " · " + b.skipped + " notices skipped" : "");
+          return "<tr><td class='dv-table__key'>" + esc(b.file) + "</td><td>" + nf(b.parsed) + "</td><td>" +
+            nf(b.added) + "</td><td>" + nf(b.dups) + '</td><td style="white-space:normal">' + note + "</td></tr>";
+        }).join("") + "</tbody></table></div>") +
+      card("Sender names found", "Every raw display name, and the side it was mapped to",
+        '<div class="dv-table-wrap"><table class="dv-table"><thead><tr><th>Raw name</th><th>Messages</th>' +
+        "<th>Mapped to</th></tr></thead><tbody>" + senders + "</tbody></table></div>") +
+      card("About this archive", "Provenance",
+        '<div class="dv-table-wrap"><table class="dv-table"><tbody>' +
+        "<tr><td>Compiled</td><td>" + esc(new Date(p.meta.generated).toLocaleString()) + "</td></tr>" +
+        "<tr><td>Built by</td><td>" + esc(p.meta.source === "cli" ? "des_vu.py command line" : "browser") + "</td></tr>" +
+        "<tr><td>Version</td><td>" + esc(p.meta.version) + "</td></tr>" +
+        "<tr><td>Messages</td><td>" + nf(p.msgs.length) + "</td></tr>" +
+        "</tbody></table></div>");
+  }
+
+  /* ========================================================================
+     wiring
+     ======================================================================== */
+
+  function bindSeg(scope, name, handler) {
+    var box = $('[data-seg="' + name + '"]', $(scope));
+    if (!box) return;
+    box.addEventListener("click", function (e) {
+      var b = e.target.closest("button");
+      if (!b) return;
+      $$("button", box).forEach(function (x) { x.setAttribute("aria-selected", String(x === b)); });
+      handler(b.dataset.v);
+    });
+  }
+
+  function renderAll() {
+    renderCadence();
+    renderRhythms();
+    renderLexicon();
+    renderSources();
+    buildRows();
+    $$(".dv-num[data-count]").forEach(function (node) { countUp(node, +node.dataset.count); });
+  }
+  DV.renderAll = renderAll;
+
+  function recompute(opts) {
+    Object.assign(S, opts || {});
+    S.stats = A.run(S.payload, { gapHours: S.gapHours, swap: S.swap });
+    S.measured.clear();
+    renderAll();
+  }
+  DV.recompute = recompute;
+
+  /* ------------------------------------------------------------- exports -- */
+
+  function download(name, text, mime) {
+    var blob = new Blob([text], { type: mime || "text/plain;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = el("a", { href: url, download: name });
+    doc.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+  }
+  DV.download = download;
+
+  function exportCsv() {
+    var p = S.payload, st = S.stats;
+    var out = ["timestamp,date,time,platform,side,sender,is_media,text"];
+    for (var i = 0; i < p.msgs.length; i++) {
+      var m = p.msgs[i], d = st.view.dates[i];
+      out.push([
+        d.iso + "T" + String(d.hour).padStart(2, "0") + ":" + String(d.min).padStart(2, "0"),
+        d.dateShort, d.timeLabel, PLAT[m[3]],
+        st.view.side[i] === SIDE_ME ? "me" : "them",
+        q(p.names[m[2]]), (m[4] & F_MEDIA) ? "1" : "0", q(m[5])
+      ].join(","));
+    }
+    download("des-vu-messages.csv", out.join("\n"), "text/csv;charset=utf-8");
+    function q(s) { return '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"'; }
+  }
+  DV.exportCsv = exportCsv;
+
+  DV.exportJson = function () {
+    download("des-vu-payload.json", JSON.stringify(S.payload), "application/json");
+  };
+
+  /* ---------------------------------------------------------------- boot -- */
+
+  function bindChrome() {
+    var vp = $("#dv-viewport");
+    if (vp) {
+      vp.addEventListener("scroll", function () {
+        if (S.raf) return;
+        S.raf = true;
+        requestAnimationFrame(function () { S.raf = false; paint(); });
+      }, { passive: true });
+    }
+
+    var search = $("#dv-search");
+    if (search) {
+      var timer = null;
+      search.addEventListener("input", function (e) {
+        clearTimeout(timer);
+        var val = e.target.value;
+        timer = setTimeout(function () {
+          S.query = val.trim().toLowerCase();
+          S.hitAt = S.query ? 0 : -1;
+          if (vp) vp.scrollTop = 0;
+          buildRows();
+          if (S.query && S.hits.length) scrollToRow(S.hits[0], "center");
+        }, 160);
+      });
+    }
+
+    on("#dv-hit-prev", "click", function () { stepHit(-1); });
+    on("#dv-hit-next", "click", function () { stepHit(1); });
+
+    on("#dv-mode", "change", function (e) { S.mode = e.target.value; if (vp) vp.scrollTop = 0; buildRows(); });
+    on("#dv-plat", "change", function (e) { S.platform = e.target.value; if (vp) vp.scrollTop = 0; buildRows(); });
+    on("#dv-month", "change", function (e) { if (e.target.value) DV.jumpToMonth(e.target.value); });
+
+    on("#dv-swap", "click", function () {
+      S.swap = !S.swap;
+      var p = S.payload.participants, tmp = p.them; p.them = p.me; p.me = tmp;
+      recompute();
+      toast("Sides swapped — " + p.them + " is now on the left.");
+    });
+
+    on("#dv-gap", "change", function (e) {
+      S.gapHours = +e.target.value;
+      recompute();
+      toast("Session gap set to " + S.gapHours + " hours.");
+    });
+
+    on("#dv-theme", "click", function () {
+      var cur = doc.documentElement.getAttribute("data-theme");
+      var next = cur === "light" ? "dark" : cur === "dark" ? "light" : "light";
+      doc.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("desvu.theme", next); } catch (e) {}
+    });
+
+    on("#dv-export-json", "click", DV.exportJson);
+    on("#dv-export-csv", "click", exportCsv);
+    on("#dv-help", "click", function () { var d = $("#dv-help-modal"); if (d) d.showModal(); });
+    on("#dv-help-close", "click", function () { var d = $("#dv-help-modal"); if (d) d.close(); });
+
+    $$(".dv-dock button").forEach(function (b) {
+      b.addEventListener("click", function () { switchPanel(b.dataset.panel); });
+    });
+
+    // delegated interactions across every panel
+    doc.addEventListener("click", function (e) {
+      var t = e.target;
+      var session = t.closest && t.closest("[data-sid]");
+      if (session) {
+        var id = +session.dataset.sid;
+        S.collapsed.has(id) ? S.collapsed.delete(id) : S.collapsed.add(id);
+        buildRows();
+        return;
+      }
+      var word = t.closest && t.closest("[data-word]");
+      if (word) { DV.searchFor(word.dataset.word); return; }
+      var month = t.closest && t.closest("[data-month]");
+      if (month) { DV.jumpToMonth(month.dataset.month); return; }
+      var date = t.closest && t.closest("[data-date]");
+      if (date) { DV.jumpToDate(date.dataset.date); return; }
+      var jump = t.closest && t.closest("[data-jump]");
+      if (jump) { DV.jumpToIndex(+jump.dataset.jump); }
+    });
+
+    doc.addEventListener("keydown", function (e) {
+      if (e.target.matches && e.target.matches("input, textarea, select")) {
+        if (e.key === "Escape") { e.target.blur(); }
+        if (e.key === "Enter" && e.target.id === "dv-search") { e.preventDefault(); stepHit(e.shiftKey ? -1 : 1); }
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      var vp2 = $("#dv-viewport");
+      switch (e.key) {
+        case "/": e.preventDefault(); switchPanel("chronicle"); $("#dv-search").focus(); break;
+        case "n": stepHit(1); break;
+        case "N": stepHit(-1); break;
+        case "j": if (vp2) { vp2.scrollTop += 120; paint(); } break;
+        case "k": if (vp2) { vp2.scrollTop -= 120; paint(); } break;
+        case "g": if (vp2) { vp2.scrollTop = 0; paint(); } break;
+        case "G": if (vp2) { vp2.scrollTop = S.total; paint(); } break;
+        case "?": var d = $("#dv-help-modal"); if (d) d.showModal(); break;
+        case "1": switchPanel("chronicle"); break;
+        case "2": switchPanel("cadence"); break;
+        case "3": switchPanel("rhythms"); break;
+        case "4": switchPanel("lexicon"); break;
+        case "5": switchPanel("sources"); break;
+      }
+    });
+  }
+
+  function on(sel, evt, fn) {
+    var node = $(sel);
+    if (node) node.addEventListener(evt, fn);
+  }
+
+  /* ---------------------------------------------------------------- shell -- */
+  /* Defined once here so the compiled archive and the web app cannot drift. */
+
+  var SHELL = [
+    '<div class="dv-app" id="dv-app">',
+    '  <header class="dv-top">',
+    '    <div class="dv-top__brand">',
+    '      <span class="dv-wordmark">dés vu</span>',
+    '      <span class="dv-top__meta" id="dv-meta"></span>',
+    "    </div>",
+    '    <nav class="dv-dock" role="tablist" aria-label="Views">',
+    '      <button role="tab" data-panel="chronicle" aria-selected="true"><span class="dv-dock__glyph" aria-hidden="true">✦</span>Chronicle</button>',
+    '      <button role="tab" data-panel="cadence" aria-selected="false"><span class="dv-dock__glyph" aria-hidden="true">◈</span>Cadence</button>',
+    '      <button role="tab" data-panel="rhythms" aria-selected="false"><span class="dv-dock__glyph" aria-hidden="true">❖</span>Rhythms</button>',
+    '      <button role="tab" data-panel="lexicon" aria-selected="false"><span class="dv-dock__glyph" aria-hidden="true">◇</span>Lexicon</button>',
+    '      <button role="tab" data-panel="sources" aria-selected="false"><span class="dv-dock__glyph" aria-hidden="true">▤</span>Sources</button>',
+    "    </nav>",
+    '    <div class="dv-top__spacer"></div>',
+    '    <div class="dv-top__tools">',
+    '      <select class="dv-select" id="dv-gap" aria-label="Session gap">',
+    '        <option value="3">3h gap</option><option value="6">6h gap</option>',
+    '        <option value="12">12h gap</option><option value="24">24h gap</option>',
+    "      </select>",
+    '      <button class="dv-btn dv-btn--sm" id="dv-swap" title="Swap which side is which">⇄</button>',
+    '      <button class="dv-btn dv-btn--sm" id="dv-theme" title="Toggle light and dark">◐</button>',
+    '      <button class="dv-btn dv-btn--sm" id="dv-help" title="Keyboard shortcuts">?</button>',
+    "    </div>",
+    "  </header>",
+    '  <main class="dv-main">',
+    '    <section class="dv-panel" id="dv-panel-chronicle" role="tabpanel" aria-label="Chronicle">',
+    '      <div class="dv-reader-bar">',
+    '        <div class="dv-reader-bar__search">',
+    '          <input type="search" class="dv-input" id="dv-search" placeholder="Search messages, names, dates…" aria-label="Search messages">',
+    '          <span class="dv-searchnav"><button id="dv-hit-prev" aria-label="Previous match">▲</button>',
+    '            <span id="dv-hitpos"></span><button id="dv-hit-next" aria-label="Next match">▼</button></span>',
+    "        </div>",
+    '        <select class="dv-select" id="dv-mode" aria-label="Reading mode">',
+    '          <option value="sessions">Session tree</option>',
+    '          <option value="chronological">Plain chronology</option>',
+    "        </select>",
+    '        <select class="dv-select" id="dv-plat" aria-label="Platform filter">',
+    '          <option value="all">All platforms</option><option value="wp">WhatsApp</option>',
+    '          <option value="ig">Instagram</option><option value="tg">Telegram</option>',
+    "        </select>",
+    '        <select class="dv-select" id="dv-month" aria-label="Jump to month"><option value="">Jump to month…</option></select>',
+    '        <button class="dv-btn dv-btn--sm" id="dv-export-csv">CSV</button>',
+    '        <button class="dv-btn dv-btn--sm" id="dv-export-json">JSON</button>',
+    '        <span class="dv-eyebrow" id="dv-count"></span>',
+    "      </div>",
+    '      <div class="dv-viewport dv-scroll" id="dv-viewport">',
+    '        <div class="dv-sticky-date" id="dv-sticky"></div>',
+    '        <div class="dv-spacer" id="dv-spacer"><div class="dv-rows" id="dv-rows"></div></div>',
+    "      </div>",
+    "    </section>",
+    '    <section class="dv-panel dv-scroll" id="dv-panel-cadence" role="tabpanel" aria-label="Cadence"><div class="dv-panel__inner"></div></section>',
+    '    <section class="dv-panel dv-scroll" id="dv-panel-rhythms" role="tabpanel" aria-label="Rhythms"><div class="dv-panel__inner"></div></section>',
+    '    <section class="dv-panel dv-scroll" id="dv-panel-lexicon" role="tabpanel" aria-label="Lexicon"><div class="dv-panel__inner"></div></section>',
+    '    <section class="dv-panel dv-scroll" id="dv-panel-sources" role="tabpanel" aria-label="Sources"><div class="dv-panel__inner"></div></section>',
+    "  </main>",
+    "</div>",
+    '<dialog class="dv-modal" id="dv-help-modal">',
+    '  <div class="dv-modal__body"><h2>Keyboard</h2><div class="dv-keys">',
+    "    <div><span>Search</span><kbd>/</kbd></div>",
+    "    <div><span>Next / previous match</span><kbd>n</kbd> <kbd>N</kbd></div>",
+    "    <div><span>Scroll down / up</span><kbd>j</kbd> <kbd>k</kbd></div>",
+    "    <div><span>Jump to start / end</span><kbd>g</kbd> <kbd>G</kbd></div>",
+    "    <div><span>Switch view</span><kbd>1</kbd>–<kbd>5</kbd></div>",
+    "    <div><span>This dialog</span><kbd>?</kbd></div>",
+    "  </div></div>",
+    '  <div class="dv-modal__foot"><button class="dv-btn" id="dv-help-close">Close</button></div>',
+    "</dialog>"
+  ].join("\n");
+
+  DV.SHELL = SHELL;
+
+  DV.mountShell = function (target) {
+    var host = target || $("#dv-app-root") || doc.body;
+    host.innerHTML = SHELL;
+  };
+
+  DV.boot = function (payload) {
+    if (!$("#dv-app")) DV.mountShell();
+    S.payload = payload;
+    S.gapHours = (payload.config && payload.config.gapHours) || 6;
+    S.stats = A.run(payload, { gapHours: S.gapHours, swap: false });
+
+    try {
+      var saved = localStorage.getItem("desvu.theme");
+      if (saved) doc.documentElement.setAttribute("data-theme", saved);
+    } catch (e) {}
+
+    var app = $("#dv-app");
+    if (app) app.classList.add("is-on");
+    var intake = $("#dv-intake");
+    if (intake) intake.style.display = "none";
+
+    var meta = $("#dv-meta");
+    if (meta) {
+      meta.textContent = payload.participants.them + " × " + payload.participants.me +
+        " · " + nf(payload.msgs.length) + " messages";
+    }
+    var title = payload.meta.name + " — " + payload.participants.them + " & " + payload.participants.me;
+    doc.title = title;
+
+    var monthSel = $("#dv-month");
+    if (monthSel) {
+      S.stats.volume.monthly.forEach(function (m) {
+        monthSel.appendChild(el("option", { value: m.key, text: m.label + " (" + nf(m.all) + ")" }));
+      });
+    }
+    var gapSel = $("#dv-gap");
+    if (gapSel) gapSel.value = String(S.gapHours);
+
+    initTooltips();
+    initSpotlight();
+    bindChrome();
+    renderAll();
+    switchPanel("chronicle");
+  };
+})(window, document);

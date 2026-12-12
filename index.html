@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>dés vu — chat archive &amp; temporal intelligence</title>
+<meta name="description" content="Turn years of WhatsApp, Instagram and Telegram exports into one searchable, analysed archive. Everything runs in your browser; nothing is uploaded.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90' font-family='Georgia,serif' font-style='italic' fill='%23e0b074'>d</text></svg>">
+<link rel="stylesheet" href="assets/desvu.css">
+</head>
+<body>
+
+<div class="dv-field" aria-hidden="true"></div>
+
+<div class="dv-intake" id="dv-intake">
+  <div class="dv-intake__inner">
+
+    <div class="dv-intake__bar">
+      <span class="dv-wordmark" style="font-size:var(--step-2)">dés vu</span>
+      <div style="display:flex;gap:8px">
+        <a class="dv-btn dv-btn--sm dv-btn--ghost" id="lnk-repo" href="#cli">Command line</a>
+        <button class="dv-btn dv-btn--sm" id="theme-toggle" title="Toggle light and dark" aria-label="Toggle theme">◐</button>
+      </div>
+    </div>
+
+    <header class="dv-hero dv-rise">
+      <h1><span class="dv-wordmark">dés vu</span></h1>
+      <p>Years of chat exports — WhatsApp, Instagram, Telegram, split across a dozen overlapping backups — merged into one searchable archive with the statistics that actually say something.</p>
+      <div class="dv-hero__pills">
+        <span class="dv-tag dv-tag--wp">WhatsApp .txt / .zip</span>
+        <span class="dv-tag dv-tag--ig">Instagram .html / .json</span>
+        <span class="dv-tag dv-tag--tg">Telegram .html / .json</span>
+      </div>
+    </header>
+
+    <section class="dv-drop dv-rise" id="drop" aria-label="Drop chat exports here">
+      <div class="dv-drop__icon" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 16V4m0 0L8 8m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+        </svg>
+      </div>
+      <h2>Drop your exports here</h2>
+      <p>Or pick them — a whole folder works too. Overlapping backups are reconciled automatically.</p>
+      <div class="dv-drop__actions">
+        <button class="dv-btn dv-btn--primary" id="pick-files">Choose files</button>
+        <button class="dv-btn" id="pick-folder">Choose a folder</button>
+        <button class="dv-btn dv-btn--ghost" id="try-demo">Try a demo archive</button>
+      </div>
+      <input type="file" id="input-files" multiple accept=".txt,.html,.htm,.json,.zip" hidden>
+      <input type="file" id="input-folder" webkitdirectory directory multiple hidden>
+
+      <div class="dv-privacy">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+        <span><b>Nothing leaves this device.</b> There is no server — parsing and analysis run in this tab.</span>
+      </div>
+
+      <div class="dv-progress" id="progress" hidden><i></i></div>
+      <div class="dv-filelist" id="filelist"></div>
+
+      <div class="dv-ident" id="ident">
+        <h3 style="font-size:var(--step-1);margin-bottom:4px">Which of these is you?</h3>
+        <p style="color:var(--text-2);font-size:var(--step--1)">
+          Tick every name that belongs to you across all three apps. They merge into one side of the archive.
+        </p>
+        <div class="dv-ident__grid" id="ident-rows"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px">
+          <label>Your display name
+            <input class="dv-input" id="alias-me" value="You" style="margin-top:4px">
+          </label>
+          <label>Their display name
+            <input class="dv-input" id="alias-them" placeholder="auto" style="margin-top:4px">
+          </label>
+        </div>
+        <div class="dv-drop__actions" style="margin-top:16px">
+          <button class="dv-btn dv-btn--primary" id="go">Open the archive</button>
+          <button class="dv-btn" id="save-html">Download standalone archive</button>
+          <button class="dv-btn dv-btn--ghost" id="reset">Start over</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="dv-steps">
+      <div class="dv-card dv-card--spot dv-step dv-rise">
+        <div class="dv-step__n">01</div>
+        <h3>Export everything</h3>
+        <p>WhatsApp → chat menu → Export chat. Instagram and Telegram → account data download. Keep every overlapping backup; duplicates are handled.</p>
+      </div>
+      <div class="dv-card dv-card--spot dv-step dv-rise">
+        <div class="dv-step__n">02</div>
+        <h3>Drop or compile</h3>
+        <p>Use this page, or run <code>des_vu.py</code> for the same result from a terminal — including on Termux, with no packages to install.</p>
+      </div>
+      <div class="dv-card dv-card--spot dv-step dv-rise">
+        <div class="dv-step__n">03</div>
+        <h3>Read and keep</h3>
+        <p>Browse the session tree, follow the statistics, then download a single self-contained HTML file that works offline forever.</p>
+      </div>
+    </div>
+
+    <section class="dv-card dv-card--spot" id="cli" style="margin-top:32px">
+      <h2 class="dv-card__title">From the command line</h2>
+      <p class="dv-card__sub">Identical output, no browser needed — Python 3.8+, standard library only</p>
+      <pre style="overflow-x:auto;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;font-family:var(--font-mono);font-size:var(--step--1);line-height:1.6"><code>python des_vu.py -i ~/Chat \
+  --me "My WA Name" "my_ig_handle" "My TG Alias" \
+  --my-alias "You" --them "Them" \
+  --gap 6 -o archive.html</code></pre>
+      <p style="color:var(--text-2);font-size:var(--step--1);margin-top:10px">
+        Run it with no <code>--me</code> first: it prints every sender name it found, so you can copy yours in.
+      </p>
+    </section>
+
+    <footer class="dv-foot">
+      <span>dés vu — curated memory &amp; temporal chat intelligence</span>
+      <span>Runs entirely on-device</span>
+    </footer>
+  </div>
+</div>
+
+<div id="dv-app-root"></div>
+
+<script src="assets/engine.js"></script>
+<script src="assets/analyze.js"></script>
+<script src="assets/ui.js"></script>
+<script>
+(function () {
+  "use strict";
+  var E = window.DesVuEngine;
+  var staged = [];          // {name, content}
+  var parsed = null;        // last ingest result (for sender discovery)
+
+  function $(s) { return document.querySelector(s); }
+  function show(el, on) { el.hidden = !on; }
+
+  /* --------------------------------------------------------- theme ------ */
+  try {
+    var saved = localStorage.getItem("desvu.theme");
+    if (saved) document.documentElement.setAttribute("data-theme", saved);
+  } catch (e) {}
+  $("#theme-toggle").addEventListener("click", function () {
+    var cur = document.documentElement.getAttribute("data-theme");
+    var next = cur === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("desvu.theme", next); } catch (e) {}
+  });
+
+  /* --------------------------------------------------------- intake ----- */
+
+  var drop = $("#drop");
+  ["dragenter", "dragover"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("is-over"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) {
+      e.preventDefault();
+      if (ev === "dragleave" && drop.contains(e.relatedTarget)) return;
+      drop.classList.remove("is-over");
+    });
+  });
+  drop.addEventListener("drop", function (e) {
+    var items = e.dataTransfer.items;
+    if (items && items.length && items[0].webkitGetAsEntry) collectEntries(items).then(handleFiles);
+    else handleFiles(Array.prototype.slice.call(e.dataTransfer.files));
+  });
+
+  /* dropping a folder gives directory entries, not files — walk them */
+  function collectEntries(items) {
+    var roots = [];
+    for (var i = 0; i < items.length; i++) {
+      var en = items[i].webkitGetAsEntry();
+      if (en) roots.push(en);
+    }
+    var files = [];
+    function walk(entry) {
+      return new Promise(function (res) {
+        if (entry.isFile) {
+          entry.file(function (f) { files.push(f); res(); }, res);
+        } else if (entry.isDirectory) {
+          var reader = entry.createReader();
+          var all = [];
+          (function read() {
+            reader.readEntries(function (batch) {
+              if (!batch.length) {
+                Promise.all(all.map(walk)).then(res);
+              } else { all = all.concat(batch); read(); }
+            }, res);
+          })();
+        } else res();
+      });
+    }
+    return Promise.all(roots.map(walk)).then(function () { return files; });
+  }
+
+  $("#pick-files").addEventListener("click", function () { $("#input-files").click(); });
+  $("#pick-folder").addEventListener("click", function () { $("#input-folder").click(); });
+  $("#input-files").addEventListener("change", function (e) { handleFiles(Array.prototype.slice.call(e.target.files)); });
+  $("#input-folder").addEventListener("change", function (e) { handleFiles(Array.prototype.slice.call(e.target.files)); });
+  $("#reset").addEventListener("click", function () {
+    staged = []; parsed = null;
+    $("#filelist").innerHTML = "";
+    $("#ident").classList.remove("is-on");
+  });
+
+  var SKIP = /^(des_vu|archive|index|unified|tree|merger|wall)/i;
+
+  async function handleFiles(files) {
+    var bar = $("#progress"), fill = bar.querySelector("i");
+    show(bar, true); fill.style.width = "4%";
+
+    var queue = [];
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      var ext = E.extOf(f.name);
+      if (ext === "zip") {
+        try {
+          var inner = await E.unzip(await f.arrayBuffer());
+          inner.forEach(function (z) {
+            if (["txt", "html", "htm", "json"].indexOf(E.extOf(z.name)) >= 0 && !SKIP.test(z.name)) {
+              queue.push({ name: z.name, bytes: z.bytes });
+            }
+          });
+        } catch (err) {
+          addRow(f.name, "could not read zip", true);
+        }
+        continue;
+      }
+      if (["txt", "html", "htm", "json"].indexOf(ext) < 0) { addRow(f.name, "unsupported", true); continue; }
+      if (SKIP.test(f.name)) continue;
+      queue.push({ name: f.name, file: f });
+    }
+
+    if (!queue.length) {
+      show(bar, false);
+      if (!staged.length) addRow("No readable exports found", "drop .txt, .html, .json or .zip", true);
+      return;
+    }
+
+    var dec = new TextDecoder("utf-8");
+    for (var q = 0; q < queue.length; q++) {
+      var item = queue[q];
+      var text = item.bytes ? dec.decode(item.bytes) : await item.file.text();
+      staged.push({ name: item.name, content: text });
+      fill.style.width = Math.round(((q + 1) / queue.length) * 100) + "%";
+      await new Promise(function (r) { setTimeout(r, 0); });   // keep the page responsive
+    }
+
+    show(bar, false);
+    await analyse();
+  }
+
+  function addRow(name, note, bad) {
+    var row = document.createElement("div");
+    row.className = "dv-filerow" + (bad ? " dv-filerow--bad" : "");
+    row.innerHTML = '<span class="dv-filerow__name"></span><span class="dv-filerow__stat"></span>';
+    row.firstChild.textContent = name;
+    row.lastChild.textContent = note;
+    $("#filelist").appendChild(row);
+  }
+
+  async function analyse() {
+    $("#filelist").innerHTML = "";
+    parsed = E.ingest(staged, { source: "browser" });
+    parsed.bundles.forEach(function (b) {
+      addRow(b.file, b.error ? b.error : b.added.toLocaleString() + " kept · " + b.dups.toLocaleString() + " dupes", !!b.error);
+    });
+
+    var counts = parsed.participants.senderCounts;
+    var names = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; });
+    if (!names.length) { addRow("Nothing parsed", "check the export format", true); return; }
+
+    var box = $("#ident-rows");
+    box.innerHTML = "";
+    names.slice(0, 12).forEach(function (n, i) {
+      var row = document.createElement("label");
+      row.className = "dv-ident__row";
+      var cb = document.createElement("input");
+      cb.type = "checkbox"; cb.value = n;
+      cb.checked = names.length > 1 && i === names.length - 1;
+      var b = document.createElement("b"); b.textContent = n;
+      var s = document.createElement("small");
+      s.style.marginLeft = "auto";
+      s.textContent = counts[n].toLocaleString() + " messages";
+      row.appendChild(cb); row.appendChild(b); row.appendChild(s);
+      box.appendChild(row);
+    });
+    $("#ident").classList.add("is-on");
+    $("#ident").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function currentOptions() {
+    var me = Array.prototype.slice.call(document.querySelectorAll("#ident-rows input:checked"))
+      .map(function (c) { return c.value; });
+    return {
+      me: me,
+      myAlias: ($("#alias-me").value || "You").trim(),
+      them: ($("#alias-them").value || "").trim() || null,
+      source: "browser"
+    };
+  }
+
+  function buildPayload() {
+    return E.ingest(staged, currentOptions());
+  }
+
+  $("#go").addEventListener("click", function () {
+    var payload = buildPayload();
+    if (!payload.msgs.length) { addRow("Nothing to show", "no messages parsed", true); return; }
+    document.querySelector(".dv-field").style.display = "none";
+    window.DV.boot(payload);
+  });
+
+  /* ------------------------------------------------- standalone export -- */
+
+  $("#save-html").addEventListener("click", async function () {
+    var btn = this, label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Building…";
+    try {
+      var payload = buildPayload();
+      var parts = await Promise.all([
+        fetch("assets/desvu.css").then(function (r) { return r.text(); }),
+        fetch("assets/analyze.js").then(function (r) { return r.text(); }),
+        fetch("assets/ui.js").then(function (r) { return r.text(); }),
+        fetch("assets/archive.tpl.html").then(function (r) { return r.text(); })
+      ]);
+      var html = parts[3]
+        .replace("/*__CSS__*/", function () { return parts[0]; })
+        .replace("/*__ANALYZE__*/", function () { return parts[1]; })
+        .replace("/*__UI__*/", function () { return parts[2]; })
+        .replace("/*__PAYLOAD__*/", function () {
+          return JSON.stringify(payload).replace(/<\//g, "<\\/");
+        })
+        .replace(/__TITLE__/g, (payload.participants.them + " & " + payload.participants.me)
+          .replace(/[<>&]/g, ""));
+      window.DV.download("des-vu-archive.html", html, "text/html;charset=utf-8");
+      window.DV.toast("Saved. That file works offline, on its own.");
+    } catch (err) {
+      addRow("Could not build the file", "open this page over http, or use des_vu.py", true);
+    }
+    btn.disabled = false; btn.textContent = label;
+  });
+
+  /* ------------------------------------------------------------- demo -- */
+
+  $("#try-demo").addEventListener("click", function () {
+    staged = [{ name: "demo-whatsapp.txt", content: makeDemo() }];
+    $("#filelist").innerHTML = "";
+    analyse();
+  });
+
+  function makeDemo() {
+    var lines = [], start = Date.UTC(2026, 0, 6, 9, 0, 0);
+    var a = "Ira", b = "You";
+    var openers = ["morning", "did you sleep at all", "look at this", "are you free tonight",
+      "exam went okay I think", "sending the notes now", "I miss this", "chai?",
+      "that song you sent is stuck in my head", "sorry I was in a lecture"];
+    var replies = ["haha yes", "give me ten minutes", "that is so cute", "I was literally thinking the same",
+      "tomorrow works", "no way 😭", "okay okay I am coming", "love this one",
+      "I will call after dinner", "you always say that 😂"];
+    var t = start;
+    for (var d = 0; d < 150; d++) {
+      var burst = 3 + Math.floor(Math.random() * 14);
+      t = start + d * 86400000 + Math.floor(Math.random() * 10) * 3600000;
+      for (var i = 0; i < burst; i++) {
+        var who = Math.random() > 0.48 ? a : b;
+        var txt = (who === a ? openers : replies)[Math.floor(Math.random() * 10)];
+        var dt = new Date(t);
+        var hh = dt.getUTCHours(), mm = dt.getUTCMinutes();
+        var ap = hh >= 12 ? "pm" : "am", h12 = hh % 12 || 12;
+        lines.push(dt.getUTCDate() + "/" + (dt.getUTCMonth() + 1) + "/" + dt.getUTCFullYear() +
+          ", " + h12 + ":" + (mm < 10 ? "0" + mm : mm) + " " + ap + " - " + who + ": " + txt);
+        t += (1 + Math.floor(Math.random() * 25)) * 60000;
+      }
+    }
+    return lines.join("\n");
+  }
+})();
+</script>
+</body>
+</html>
