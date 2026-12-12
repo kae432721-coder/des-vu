@@ -82,13 +82,20 @@ weekday, and a calendar of every day in the archive.
 
 **Lexicon** — word and phrase frequency with English and Hinglish stopwords
 removed, emoji counts, and *signature words*: the vocabulary each side reaches
-for far more than the other.
+for more than the other, scored as a log-odds z-score with an informative
+Dirichlet prior rather than a raw ratio, so a word used four times does not
+outrank a genuine habit.
 
 **Sources** — the deduplication ledger: what each file contributed, which
 duplicates were dropped, and how every raw sender name was mapped.
 
-Everything is live. Change the session gap or swap the two sides from the top
-bar and all of it recomputes.
+Everything is live. Change the session gap, swap the two sides, or edit the
+topic list, and all of it recomputes — chunked, with a progress bar, so the tab
+never freezes.
+
+Shared reels and posts arrive as their whole caption. Those collapse to
+*sent a reel* plus an opening fragment, with the full text one click away;
+search still matches inside a collapsed caption and opens it on a hit.
 
 ---
 
@@ -130,6 +137,26 @@ size.
 
 ---
 
+## Tests
+
+```bash
+npm install && npx playwright install chromium
+npm test
+```
+
+`tests/parity.mjs` is the one that matters. The three formats are parsed twice —
+Python for the command line, JavaScript for the browser — and that duplication
+is the weakest seam in the project. The test runs both over identical fixtures
+and fails if one message differs in timestamp, side, platform, flags, sender or
+text. It found two real bugs the first time it ran.
+
+`tests/smoke.mjs` compiles an archive, opens it in Chromium, and checks that it
+boots, virtualises, searches, recomputes, collapses a shared caption, scrolls to
+the end, renders in both themes and at phone width, and logs nothing to the
+console. See [tests/README.md](tests/README.md).
+
+---
+
 ## Fixes in 3.0 over the earlier build
 
 | Problem | Effect | Fix |
@@ -148,6 +175,20 @@ size.
 | Blind Latin-1 → UTF-8 repair | Clean text could be mangled | Applied only when the mojibake signature is present |
 | Heatmap labels in a fixed ink | Dark text on dark fills at the deep end of the ramp | Label ink flips with the ramp step and the theme |
 | Google Fonts `@import` in a file claiming zero network requests | The "offline" archive phoned home | System font stacks only |
+
+### Fixed in 3.1
+
+| Problem | Effect | Fix |
+|---|---|---|
+| Mojibake repair tested only 2- and 3-byte UTF-8 lead bytes | Every emoji in an Instagram JSON export stayed broken, and emoji counts were wrong | Lead-byte class widened to `U+00C2–U+00F4` |
+| Instagram nests the author inside the message body | The browser parser glued the sender's name to the front of every Instagram message; the Python parser did not, so the two disagreed | Author and timestamp subtrees removed before reading the body — caught by the new parity test |
+| Reply latency was capped by the session gap | Changing a control labelled "6h gap" silently moved median reply speed | Replies have their own window, independent of the gap |
+| Media placeholders matched against English strings | `<Multimedia omitido>` and every other localisation counted as a text message, skewing word counts | Matches the shape — a whole message in angle brackets — in any language |
+| Signature words used a smoothed frequency ratio | Unstable for rare words; the table showed absurdities like ×120 | Log-odds with an informative Dirichlet prior, reported as a z-score |
+| A date record was built for every message | A hundred thousand objects carrying six strings each — the reason a large archive crawled on a phone | One record per calendar day, times derived on demand |
+| Analysis blocked the main thread with no feedback | A large archive showed a blank screen for seconds | Chunked with a progress overlay; the tab stays responsive |
+| A shared reel arrived as its entire caption | Hundreds of words buried the conversation | Collapses to "sent a reel" and an opening fragment, expandable; search still matches inside, and a hit opens the bubble |
+| Topics were hardcoded | No way to adapt them without editing source | Editable in the Rhythms panel, saved per browser |
 
 ---
 

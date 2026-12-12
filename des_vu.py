@@ -28,10 +28,26 @@ import zipfile
 from datetime import datetime
 from html.parser import HTMLParser
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 
 P_WP, P_IG, P_TG = 0, 1, 2
-F_MEDIA, F_DELETED = 1, 2
+F_MEDIA, F_DELETED, F_SHARE = 1, 2, 4
+
+# A shared reel or post arrives as its whole caption, which can run to hundreds
+# of words. Flag it here; the renderer collapses it to "sent a reel" plus an
+# opening fragment.
+RE_SHARE = re.compile(
+    r"(?:instagram\.com|instagr\.am)/(?:reel|reels|p|tv)/"
+    r"|(?:youtube\.com/shorts|tiktok\.com/@)", re.I)
+
+# WhatsApp localises every placeholder: <Media omitted>, <Multimedia omitido>,
+# <Medien ausgeschlossen>. Matching the *shape* catches all of them in any
+# language, which a list of English strings never could.
+RE_MEDIA_SHAPE = re.compile(r"^<[^<>]{1,70}>$")
+
+
+def share_flag(text):
+    return F_SHARE if RE_SHARE.search(text or "") else 0
 
 ASSET_DIRS = ("assets", ".", "../assets")
 TEXT_EXTS = (".txt", ".html", ".htm", ".json")
@@ -60,7 +76,7 @@ def collapse(value):
     return re.sub(r"\s+", " ", value).strip()
 
 
-_MOJI = re.compile("[Â-ÅÐâ][\u0080-¿]")
+_MOJI = re.compile("[Â-ô][\u0080-¿]")
 
 
 def fix_meta(value):
@@ -326,8 +342,8 @@ def parse_whatsapp(text, date_order=None):
 
         body = item["body"].strip()
         lower = body.lower()
-        flags = 0
-        if has_any(lower, WA_MEDIA) or lower == "null":
+        flags = share_flag(body)
+        if RE_MEDIA_SHAPE.match(body) or has_any(lower, WA_MEDIA) or lower == "null":
             flags |= F_MEDIA
         if len(body) < 60 and has_any(lower, WA_DELETED):
             flags |= F_DELETED
@@ -455,7 +471,7 @@ def parse_instagram_html(source):
         body = fix_meta(BlockParser.text(record, "body"))
         if not sender:
             continue
-        flags = 0
+        flags = share_flag(body)
         if not body or record.get("_media"):
             flags |= F_MEDIA
             body = body or "<media omitted>"
@@ -481,7 +497,7 @@ def parse_telegram_html(source):
         if ts is None or not last:
             continue
         body = BlockParser.text(record, "body")
-        flags = 0
+        flags = share_flag(body)
         if record.get("_media") and not body:
             flags |= F_MEDIA
             body = "<media omitted>"
@@ -544,7 +560,14 @@ def parse_json(source):
             sender = fix_meta(item.get("sender_name") or "Unknown")
             body = fix_meta(item.get("content") or "")
             platform = P_IG
-            if any(item.get(k) for k in ("photos", "videos", "audio_files", "share", "sticker")):
+            share = item.get("share")
+            if isinstance(share, dict):
+                flags |= F_SHARE
+                if not body and share.get("share_text"):
+                    body = fix_meta(share["share_text"])
+                if share.get("link"):
+                    body = (body + "\n" if body else "") + share["link"]
+            if any(item.get(k) for k in ("photos", "videos", "audio_files", "sticker")):
                 flags |= F_MEDIA
                 body = body or "<media omitted>"
         elif item.get("type") == "message" or "from" in item:           # Telegram
@@ -566,6 +589,7 @@ def parse_json(source):
         body = (body or "").strip()
         if not body:
             continue
+        flags |= share_flag(body)
         out.append((ts, str(sender), body, platform, flags))
 
     return {"messages": out}

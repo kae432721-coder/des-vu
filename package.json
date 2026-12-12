@@ -1,0 +1,15 @@
+{
+  "name": "des-vu",
+  "version": "3.1.0",
+  "private": true,
+  "description": "Merge years of WhatsApp, Instagram and Telegram exports into one searchable, analysed, offline HTML archive.",
+  "scripts": {
+    "fixtures": "python3 tests/make_fixtures.py",
+    "test:parity": "node tests/parity.mjs",
+    "test:smoke": "node tests/smoke.mjs",
+    "test": "npm run fixtures && npm run test:parity && npm run test:smoke"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  }
+}

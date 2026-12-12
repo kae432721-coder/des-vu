@@ -7,7 +7,7 @@
 <title>dés vu — chat archive &amp; temporal intelligence</title>
 <meta name="description" content="Turn years of WhatsApp, Instagram and Telegram exports into one searchable, analysed archive. Everything runs in your browser; nothing is uploaded.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90' font-family='Georgia,serif' font-style='italic' fill='%23e0b074'>d</text></svg>">
-<link rel="stylesheet" href="assets/desvu.css?v=3.0.1">
+<link rel="stylesheet" href="assets/desvu.css?v=3.1.0">
 </head>
 <body>
 
@@ -121,9 +121,9 @@
 
 <div id="dv-app-root"></div>
 
-<script src="assets/engine.js?v=3.0.1"></script>
-<script src="assets/analyze.js?v=3.0.1"></script>
-<script src="assets/ui.js?v=3.0.1"></script>
+<script src="assets/engine.js?v=3.1.0"></script>
+<script src="assets/analyze.js?v=3.1.0"></script>
+<script src="assets/ui.js?v=3.1.0"></script>
 <script>
 (function () {
   "use strict";
@@ -319,10 +319,10 @@
     try {
       var payload = buildPayload();
       var parts = await Promise.all([
-        fetch("assets/desvu.css?v=3.0.1").then(function (r) { return r.text(); }),
-        fetch("assets/analyze.js?v=3.0.1").then(function (r) { return r.text(); }),
-        fetch("assets/ui.js?v=3.0.1").then(function (r) { return r.text(); }),
-        fetch("assets/archive.tpl.html?v=3.0.1").then(function (r) { return r.text(); })
+        fetch("assets/desvu.css?v=3.1.0").then(function (r) { return r.text(); }),
+        fetch("assets/analyze.js?v=3.1.0").then(function (r) { return r.text(); }),
+        fetch("assets/ui.js?v=3.1.0").then(function (r) { return r.text(); }),
+        fetch("assets/archive.tpl.html?v=3.1.0").then(function (r) { return r.text(); })
       ]);
       var html = parts[3]
         .replace("/*__CSS__*/", function () { return parts[0]; })
