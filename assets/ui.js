@@ -170,13 +170,14 @@
      chronicle: row model + virtual scroller
      ======================================================================== */
 
-  var H_DATE = 54, H_SESSION = 44;
+  var H_DATE = 58, H_SESSION = 42;
 
-  function estimateMsgHeight(text, media) {
-    if (media) return 54;
+  function estimateMsgHeight(text, media, grouped) {
+    var chrome = grouped ? 26 : 46;
+    if (media) return chrome + 20;
     var lines = 0, parts = String(text).split("\n");
-    for (var i = 0; i < parts.length; i++) lines += Math.max(1, Math.ceil(parts[i].length / 52));
-    return 40 + Math.min(lines, 40) * 21;
+    for (var i = 0; i < parts.length; i++) lines += Math.max(1, Math.ceil(parts[i].length / 46));
+    return chrome + Math.min(lines, 40) * 22;
   }
 
   function matches(i) {
@@ -188,25 +189,38 @@
     return S.stats.view.dates[i].dateShort.toLowerCase().indexOf(q) !== -1;
   }
 
+  function rowKey(r) {
+    if (r.type === "msg") return "m" + r.i + (r.grouped ? "g" : "");
+    return r.type === "date" ? "d" + r.iso : "s" + r.sid;
+  }
+
   function rowHeight(r) {
-    var key = r.type === "msg" ? "m" + r.i : r.type === "date" ? "d" + r.iso : "s" + r.sid;
-    var seen = S.measured.get(key);
-    return seen || r.est;
+    return S.measured.get(rowKey(r)) || r.est;
   }
 
   function buildRows() {
     var p = S.payload, st = S.stats, rows = [], hits = [];
-    var lastIso = null, matched = 0;
+    var lastIso = null, matched = 0, prev = -1;
 
     function pushDate(i) {
       var d = st.view.dates[i];
       if (d.iso === lastIso) return;
       lastIso = d.iso;
+      prev = -1;
       rows.push({ type: "date", iso: d.iso, monthKey: d.monthKey, full: d.dateFull, short: d.dateShort, est: H_DATE });
     }
+    /* Consecutive messages from the same speaker within ten minutes are one
+       visual run: the name is printed once and the spacing tightens, so the
+       eye follows the conversation instead of re-reading a header per line. */
     function pushMsg(i) {
       var m = p.msgs[i];
-      rows.push({ type: "msg", i: i, est: estimateMsgHeight(m[5], m[4] & F_MEDIA) });
+      var grouped = prev >= 0 &&
+        st.view.side[prev] === st.view.side[i] &&
+        p.msgs[prev][2] === m[2] &&
+        p.msgs[prev][3] === m[3] &&
+        (m[0] - p.msgs[prev][0]) <= 600;
+      rows.push({ type: "msg", i: i, grouped: grouped, est: estimateMsgHeight(m[5], m[4] & F_MEDIA, grouped) });
+      prev = i;
       if (S.query) hits.push(rows.length - 1);
     }
 
@@ -225,6 +239,7 @@
           type: "session", sid: sess.id, plat: PLAT[sess.plat], count: keep.length,
           time: st.view.dates[keep[0]].timeLabel, collapsed: collapsed, est: H_SESSION
         });
+        prev = -1;
         if (!collapsed) for (var j = 0; j < keep.length; j++) pushMsg(keep[j]);
       }
     } else {
@@ -276,6 +291,7 @@
     var p = S.payload, m = p.msgs[r.i], st = S.stats;
     var side = st.view.side[r.i] === SIDE_ME ? "me" : "them";
     var d = st.view.dates[r.i];
+    var plat = PLAT[m[3]];
     var media = (m[4] & F_MEDIA) !== 0, deleted = (m[4] & F_DELETED) !== 0;
     var body;
     if (media) {
@@ -285,11 +301,18 @@
     } else {
       body = highlight(m[5]);
     }
-    return '<div class="dv-msg dv-msg--' + side + '" data-i="' + r.i + '">' +
-      '<div class="dv-bubble"><div class="dv-bubble__meta">' +
-      '<span class="dv-bubble__who">' + esc(p.names[m[2]]) + "</span>" +
-      '<span class="dv-bubble__when">' + PLAT[m[3]].toUpperCase() + " · " + esc(d.timeLabel) + "</span>" +
-      '</div><div class="dv-bubble__text">' + body + "</div></div></div>";
+    // The name heads a run, not every line; the platform rides along as a dot
+    // with a label for assistive tech rather than another block of mono text.
+    var who = r.grouped ? "" :
+      '<p class="dv-bubble__who"><i class="dv-dot dv-dot--' + plat + '" aria-hidden="true"></i>' +
+      esc(p.names[m[2]]) + '<span class="dv-sr"> on ' + PLAT_NAME[plat] + "</span></p>";
+    // The timestamp floats after the text, so it settles on the last line when
+    // there is room instead of stretching a header across the bubble.
+    var when = '<time class="dv-bubble__when" datetime="' + d.iso + '">' + esc(d.timeLabel) + "</time>";
+
+    return '<div class="dv-msg dv-msg--' + side + (r.grouped ? " is-run" : "") +
+      '" data-i="' + r.i + '"><div class="dv-bubble">' + who +
+      '<div class="dv-bubble__text">' + body + when + "</div></div></div>";
   }
 
   /* Highlight on the raw string, escaping each fragment, so a query containing
@@ -359,7 +382,7 @@
       if (!r) break;
       var h = kids[i].offsetHeight;
       if (!h) continue;
-      var key = r.type === "msg" ? "m" + r.i : r.type === "date" ? "d" + r.iso : "s" + r.sid;
+      var key = rowKey(r);
       var prev = rowHeight(r);
       if (Math.abs(prev - h) > 1) {
         S.measured.set(key, h);
