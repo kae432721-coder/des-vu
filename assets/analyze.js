@@ -465,6 +465,7 @@
           human: humanDuration(delta),
           side: key2,
           date: d.dateShort,
+          ts: msgs[i][0],
           index: i,
           opening: (msgs[i][5] || "").slice(0, 110)
         });
@@ -499,7 +500,9 @@
       };
     });
 
-    silences.sort(function (a, b) { return b.gapDays - a.gapDays; });
+    // ordered by when the silence was broken, newest first, so the column of
+    // dates reads as one timeline; the gap column still says which were longest
+    silences.sort(function (a, b) { return b.ts - a.ts; });
 
     return {
       gapHours: gapHours,
