@@ -239,6 +239,7 @@ a { color: inherit; }
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  white-space: nowrap;
   animation: dv-sheen 7s linear infinite;
 }
 @keyframes dv-sheen {
@@ -638,7 +639,7 @@ a { color: inherit; }
   border-bottom: 1px solid var(--border);
   z-index: 30;
 }
-.dv-top__brand { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; }
+.dv-top__brand { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; flex: none; }
 .dv-top__brand .dv-wordmark { font-size: var(--step-2); }
 .dv-top__meta {
   font-size: var(--step--1);
@@ -1105,4 +1106,72 @@ dialog.dv-modal::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: bl
   .dv-top, .dv-reader-bar, .dv-field, .dv-toast { display: none !important; }
   .dv-panel { overflow: visible; height: auto; }
   body { background: #fff; }
+}
+
+/* ==========================================================================
+   collapsed shares, long messages, progress
+   ========================================================================== */
+
+.dv-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+.dv-share::before {
+  content: "";
+  width: 14px; height: 14px;
+  flex: none;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: 0.55;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, 28% 22%, 28% 78%, 78% 50%, 28% 22%);
+}
+.dv-share__peek {
+  display: block;
+  color: var(--text-3);
+  font-style: italic;
+  margin-top: 2px;
+}
+.dv-more {
+  display: inline-block;
+  margin-top: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--series-them);
+  font: inherit;
+  font-size: var(--step--1);
+  font-weight: 650;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dv-msg--me .dv-more { color: var(--series-me); }
+.dv-more:hover { opacity: 0.8; }
+
+.dv-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: none;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg-base) 88%, transparent);
+  backdrop-filter: blur(6px);
+}
+.dv-loading.is-on { display: grid; }
+.dv-loading__box {
+  width: min(340px, 82vw);
+  text-align: center;
+  padding: var(--sp-5);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-3);
+}
+.dv-loading__box p {
+  margin: var(--sp-2) 0 var(--sp-4);
+  color: var(--text-2);
+  font-size: var(--step--1);
 }

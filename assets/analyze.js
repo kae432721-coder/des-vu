@@ -2,8 +2,12 @@
    dés vu — analytics engine
    The single implementation, shared by the CLI-compiled archive and the
    drag-and-drop app. It runs over the payload at load time, so every derived
-   statistic can be recomputed live when the session gap changes or the two
-   speakers are swapped.
+   statistic can be recomputed live when the session gap changes, the two
+   speakers are swapped, or the topic list is edited.
+
+   The work is written as a generator so it can be driven two ways: straight
+   through (run) for tests and small archives, or in chunks with progress
+   (runAsync) so a large archive does not freeze the tab while it computes.
    ========================================================================== */
 (function (root) {
   "use strict";
@@ -13,7 +17,14 @@
     "July", "August", "September", "October", "November", "December"];
 
   var SIDE_THEM = 0, SIDE_ME = 1;
-  var F_MEDIA = 1;
+  var F_MEDIA = 1, F_DELETED = 2, F_SHARE = 4;
+
+  var CHUNK = 4000;
+
+  /* Replies are capped by their own window, not by the session gap. Tying the
+     two together meant a control labelled "6h gap" silently moved the median
+     reply speed, which is a different question entirely. */
+  var DEFAULT_REPLY_WINDOW_HOURS = 6;
 
   /* ------------------------------------------------------------ patterns -- */
 
@@ -34,8 +45,9 @@
 
   function topicRegex(words) {
     var alts = words.map(function (w) {
-      return w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }).join("|");
+      return String(w).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }).filter(Boolean).join("|");
+    if (!alts) return null;
     // Unicode-aware word boundaries: \b is ASCII-only, so Devanagari keywords
     // never matched in the original.
     return safeRe(
@@ -114,28 +126,54 @@
 
   function pad2(n) { return n < 10 ? "0" + n : "" + n; }
 
+  function formatClock(h, m) {
+    var ampm = h >= 12 ? "PM" : "AM";
+    var hh = h % 12; if (hh === 0) hh = 12;
+    return hh + ":" + pad2(m) + " " + ampm;
+  }
+
   /* Every timestamp is a wall clock encoded as UTC — always read with getUTC*. */
-  function dateFields(ts) {
+  function dayRecord(ts) {
     var d = new Date(ts * 1000);
     var y = d.getUTCFullYear(), mo = d.getUTCMonth(), day = d.getUTCDate();
     var wd = (d.getUTCDay() + 6) % 7;                    // 0 = Monday
     return {
       y: y, mo: mo, day: day, wd: wd,
-      hour: d.getUTCHours(), min: d.getUTCMinutes(),
       iso: y + "-" + pad2(mo + 1) + "-" + pad2(day),
       monthKey: y + "-" + pad2(mo + 1),
       monthLabel: MONTH_NAMES[mo].slice(0, 3) + " " + y,
       dateShort: pad2(day) + " " + MONTH_NAMES[mo] + " " + y,
       dateFull: DAY_NAMES[wd] + ", " + pad2(day) + " " + MONTH_NAMES[mo] + " " + y,
-      weekday: DAY_NAMES[wd],
-      timeLabel: formatClock(d.getUTCHours(), d.getUTCMinutes())
+      weekday: DAY_NAMES[wd]
     };
   }
 
-  function formatClock(h, m) {
-    var ampm = h >= 12 ? "PM" : "AM";
-    var hh = h % 12; if (hh === 0) hh = 12;
-    return hh + ":" + pad2(m) + " " + ampm;
+  /* A 100k-message archive spans at most a few thousand days. Building one
+     record per day instead of one per message is the difference between a few
+     thousand objects and a hundred thousand of them, each carrying six
+     strings — which is what used to make a large archive crawl on a phone. */
+  function buildCalendar(msgs) {
+    var n = msgs.length;
+    var dayIdx = new Int32Array(n);
+    var hours = new Uint8Array(n);
+    var mins = new Uint8Array(n);
+    var days = [], seen = new Map();
+
+    for (var i = 0; i < n; i++) {
+      var ts = msgs[i][0];
+      var dayKey = Math.floor(ts / 86400);
+      var idx = seen.get(dayKey);
+      if (idx === undefined) {
+        idx = days.length;
+        seen.set(dayKey, idx);
+        days.push(dayRecord(ts));
+      }
+      dayIdx[i] = idx;
+      var secOfDay = ts - dayKey * 86400;
+      hours[i] = Math.floor(secOfDay / 3600);
+      mins[i] = Math.floor((secOfDay % 3600) / 60);
+    }
+    return { dayIdx: dayIdx, hours: hours, mins: mins, days: days };
   }
 
   function isoWeekKey(d) {
@@ -162,33 +200,91 @@
     if (side === SIDE_ME) b.me++; else b.them++;
   }
 
+  function round1(x) { return Math.round(x * 10) / 10; }
+
+  function mkTotals() {
+    return { messages: 0, words: 0, chars: 0, media: 0, links: 0, questions: 0, shares: 0 };
+  }
+  function addTotals(t, words, chars, media, link, q, share) {
+    t.messages++; t.words += words; t.chars += chars;
+    if (media) t.media++;
+    if (share) t.shares++;
+    t.links += link; t.questions += q;
+  }
+  function finishTotals(t) {
+    var denom = Math.max(1, t.messages - t.media);
+    t.avgWords = round1(t.words / denom);
+    t.avgChars = round1(t.chars / denom);
+  }
+
+  function mkGrid() {
+    var g = new Array(7);
+    for (var i = 0; i < 7; i++) g[i] = new Array(24).fill(0);
+    return g;
+  }
+
+  function getOr(map, key, factory) {
+    var v = map.get(key);
+    if (!v) { v = factory(); map.set(key, v); }
+    return v;
+  }
+
+  function seriesOf(map, labeller) {
+    return Array.from(map.keys()).sort().map(function (k) {
+      var v = map.get(k);
+      return { key: k, label: labeller(k, v), all: v.all, them: v.them, me: v.me, words: v.words };
+    });
+  }
+
+  function inc(map, k) { map.set(k, (map.get(k) || 0) + 1); }
+  function sum(map) { var s = 0; map.forEach(function (v) { s += v; }); return s; }
+
+  function pairObj(key) {
+    return function (e) { var o = { count: e[1] }; o[key] = e[0]; return o; };
+  }
+
   /* ========================================================================
-     main
+     the pass itself, as a generator
      ======================================================================== */
 
-  function run(payload, opts) {
+  function* runGen(payload, opts) {
     opts = opts || {};
     var msgs = payload.msgs || [];
-    var gapHours = opts.gapHours != null ? opts.gapHours : (payload.config && payload.config.gapHours) || 6;
+    var n = msgs.length;
+    var gapHours = opts.gapHours != null ? opts.gapHours
+      : (payload.config && payload.config.gapHours) || 6;
+    var replyWindow = (opts.replyWindowHours != null ? opts.replyWindowHours
+      : DEFAULT_REPLY_WINDOW_HOURS) * 3600;
     var swap = !!opts.swap;
     var topics = opts.topics || TOPICS;
     var stop = new Set(opts.stopwords || STOPWORDS);
-    var n = msgs.length;
+
+    var cal = buildCalendar(msgs);
+    var side = new Int8Array(n);
+    for (var s0 = 0; s0 < n; s0++) {
+      side[s0] = swap ? (msgs[s0][1] === SIDE_ME ? SIDE_THEM : SIDE_ME) : msgs[s0][1];
+    }
 
     var view = {
       gapHours: gapHours,
+      replyWindowHours: replyWindow / 3600,
       swap: swap,
       count: n,
-      dates: new Array(n),
-      side: new Int8Array(n)
+      side: side,
+      days: cal.days,
+      dayIdx: cal.dayIdx,
+      hours: cal.hours,
+      mins: cal.mins,
+      date: function (i) { return cal.days[cal.dayIdx[i]]; },
+      hour: function (i) { return cal.hours[i]; },
+      time: function (i) { return formatClock(cal.hours[i], cal.mins[i]); }
     };
+
     if (!n) return { empty: true, view: view };
 
-    /* ---- pass 1: dates, sides, volume, temporal grids -------------------- */
+    /* ---- pass 1: volume and temporal grids ------------------------------ */
 
-    var totals = {
-      all: mkTotals(), them: mkTotals(), me: mkTotals()
-    };
+    var totals = { all: mkTotals(), them: mkTotals(), me: mkTotals() };
     var yearly = new Map(), monthly = new Map(), weekly = new Map(), daily = new Map();
     var gridAll = mkGrid(), gridThem = mkGrid(), gridMe = mkGrid();
     var hourTotals = new Array(24).fill(0), wdTotals = new Array(7).fill(0);
@@ -196,13 +292,14 @@
     var monthLabels = new Map();
 
     for (var i = 0; i < n; i++) {
+      if (i % CHUNK === 0 && i) yield i / (n * 3);
       var m = msgs[i];
-      var d = dateFields(m[0]);
-      view.dates[i] = d;
-      var side = swap ? (m[1] === SIDE_ME ? SIDE_THEM : SIDE_ME) : m[1];
-      view.side[i] = side;
+      var d = cal.days[cal.dayIdx[i]];
+      var sd = side[i];
+      var hour = cal.hours[i];
 
       var media = (m[4] & F_MEDIA) !== 0;
+      var share = (m[4] & F_SHARE) !== 0;
       var text = m[5] || "";
       var words = media ? 0 : (text.trim() ? text.trim().split(/\s+/).length : 0);
       var chars = media ? 0 : text.length;
@@ -210,29 +307,30 @@
       var link = !media && RE_URL.test(text) ? 1 : 0;
       var q = !media && text.indexOf("?") !== -1 ? 1 : 0;
 
-      var key = side === SIDE_ME ? "me" : "them";
-      addTotals(totals.all, words, chars, media, link, q);
-      addTotals(totals[key], words, chars, media, link, q);
+      var key = sd === SIDE_ME ? "me" : "them";
+      addTotals(totals.all, words, chars, media, link, q, share);
+      addTotals(totals[key], words, chars, media, link, q, share);
 
-      getOr(yearly, String(d.y), blank); bump(yearly.get(String(d.y)), side, words);
-      getOr(monthly, d.monthKey, blank); bump(monthly.get(d.monthKey), side, words);
+      bump(getOr(yearly, String(d.y), blank), sd, words);
+      bump(getOr(monthly, d.monthKey, blank), sd, words);
       if (!monthLabels.has(d.monthKey)) monthLabels.set(d.monthKey, d.monthLabel);
       var wk = isoWeekKey(d);
-      var w = getOr(weekly, wk, blank); bump(w, side, words);
+      var w = getOr(weekly, wk, blank);
+      bump(w, sd, words);
       if (!w.label) w.label = mondayOf(d);
-      var dd = getOr(daily, d.iso, function () { return { all: 0, them: 0, me: 0, words: 0, label: d.dateShort }; });
-      bump(dd, side, words);
+      var dd = getOr(daily, d.iso, function () {
+        return { all: 0, them: 0, me: 0, words: 0, label: d.dateShort };
+      });
+      bump(dd, sd, words);
 
-      gridAll[d.wd][d.hour]++;
-      (side === SIDE_ME ? gridMe : gridThem)[d.wd][d.hour]++;
-      hourTotals[d.hour]++;
+      gridAll[d.wd][hour]++;
+      (sd === SIDE_ME ? gridMe : gridThem)[d.wd][hour]++;
+      hourTotals[hour]++;
       wdTotals[d.wd]++;
       platCount[m[3]] = (platCount[m[3]] || 0) + 1;
     }
 
     finishTotals(totals.all); finishTotals(totals.them); finishTotals(totals.me);
-
-    /* ---- streaks and peak days ------------------------------------------ */
 
     var days = Array.from(daily.keys()).sort();
     var streak = computeStreaks(days, daily);
@@ -241,22 +339,20 @@
       .sort(function (a, b) { return b.all - a.all; })
       .slice(0, 8);
 
-    var firstD = view.dates[0], lastD = view.dates[n - 1];
+    var firstD = cal.days[cal.dayIdx[0]], lastD = cal.days[cal.dayIdx[n - 1]];
     var spanDays = Math.max(1, Math.round(
       (Date.UTC(lastD.y, lastD.mo, lastD.day) - Date.UTC(firstD.y, firstD.mo, firstD.day)) / 86400000) + 1);
 
-    /* ---- pass 2: cadence ------------------------------------------------- */
+    /* ---- pass 2: cadence -------------------------------------------------- */
 
-    var cadence = computeCadence(msgs, view, gapHours);
+    var cadence = yield* cadenceGen(msgs, view, cal, gapHours, replyWindow, n);
 
-    /* ---- pass 3: lexicon and topics -------------------------------------- */
+    /* ---- pass 3: lexicon and topics --------------------------------------- */
 
-    var lexical = computeLexical(msgs, view, stop);
-    var topicResult = computeTopics(msgs, view, topics, monthLabels);
+    var lexical = yield* lexicalGen(msgs, side, stop, n);
+    var topicResult = yield* topicsGen(msgs, view, cal, topics, monthLabels, n);
 
-    /* ---- sessions -------------------------------------------------------- */
-
-    var sessions = computeSessions(msgs, view);
+    var sessions = computeSessions(msgs);
 
     var peakHour = hourTotals.indexOf(Math.max.apply(null, hourTotals));
     var peakWd = wdTotals.indexOf(Math.max.apply(null, wdTotals));
@@ -306,42 +402,277 @@
     };
   }
 
-  /* ------------------------------------------------------------ helpers --- */
+  /* ------------------------------------------------------------ cadence --- */
 
-  function round1(x) { return Math.round(x * 10) / 10; }
+  function* cadenceGen(msgs, view, cal, gapHours, replyWindow, n) {
+    var thresholds = { "3h": 10800, "6h": 21600, "12h": 43200, "24h": 86400 };
+    var primary = gapHours * 3600;
+    var byGap = {}, k;
+    for (k in thresholds) byGap[k] = { them: 0, me: 0, all: 0 };
+    var firstOfDay = { them: 0, me: 0, all: 0 };
+    var monthlyInit = new Map();
+    var replies = { them: [], me: [] };
+    var bursts = { them: 0, me: 0 };
+    var maxBurst = { them: 1, me: 1 };
+    var silences = [];
+    var seenDays = new Set();
+    var side = view.side;
 
-  function mkTotals() {
-    return { messages: 0, words: 0, chars: 0, media: 0, links: 0, questions: 0 };
-  }
-  function addTotals(t, words, chars, media, link, q) {
-    t.messages++; t.words += words; t.chars += chars;
-    if (media) t.media++;
-    t.links += link; t.questions += q;
-  }
-  function finishTotals(t) {
-    var denom = Math.max(1, t.messages - t.media);
-    t.avgWords = round1(t.words / denom);
-    t.avgChars = round1(t.chars / denom);
-  }
+    function sideKey(s) { return s === SIDE_ME ? "me" : "them"; }
 
-  function mkGrid() {
-    var g = new Array(7);
-    for (var i = 0; i < 7; i++) g[i] = new Array(24).fill(0);
-    return g;
-  }
-
-  function getOr(map, key, factory) {
-    var v = map.get(key);
-    if (!v) { v = factory(); map.set(key, v); }
-    return v;
-  }
-
-  function seriesOf(map, labeller) {
-    return Array.from(map.keys()).sort().map(function (k) {
-      var v = map.get(k);
-      return { key: k, label: labeller(k, v), all: v.all, them: v.them, me: v.me, words: v.words };
+    var d0 = cal.days[cal.dayIdx[0]];
+    var first = sideKey(side[0]);
+    for (k in thresholds) { byGap[k][first]++; byGap[k].all++; }
+    firstOfDay[first]++; firstOfDay.all++;
+    seenDays.add(d0.iso);
+    var mi0 = getOr(monthlyInit, d0.monthKey, function () {
+      return { them: 0, me: 0, label: d0.monthLabel };
     });
+    mi0[first]++;
+
+    var burstSide = side[0], burstLen = 1;
+
+    function closeBurst() {
+      var key = sideKey(burstSide);
+      if (burstLen >= 3) bursts[key]++;
+      if (burstLen > maxBurst[key]) maxBurst[key] = burstLen;
+    }
+
+    for (var i = 1; i < n; i++) {
+      if (i % CHUNK === 0) yield (n + i) / (n * 3);
+      var delta = Math.max(0, msgs[i][0] - msgs[i - 1][0]);
+      var sd = side[i], key2 = sideKey(sd);
+      var d = cal.days[cal.dayIdx[i]];
+
+      if (!seenDays.has(d.iso)) {
+        seenDays.add(d.iso);
+        firstOfDay[key2]++; firstOfDay.all++;
+      }
+      for (k in thresholds) {
+        if (delta >= thresholds[k]) { byGap[k][key2]++; byGap[k].all++; }
+      }
+      if (delta >= primary) {
+        var mi = getOr(monthlyInit, d.monthKey, function () {
+          return { them: 0, me: 0, label: d.monthLabel };
+        });
+        mi[key2]++;
+      }
+      // silences are independent of the configured gap, so raising it above
+      // 24h no longer hides every long silence
+      if (delta >= 86400) {
+        silences.push({
+          gapDays: round1(delta / 86400),
+          human: humanDuration(delta),
+          side: key2,
+          date: d.dateShort,
+          index: i,
+          opening: (msgs[i][5] || "").slice(0, 110)
+        });
+      }
+
+      if (sd !== side[i - 1]) {
+        if (delta > 0 && delta <= replyWindow) replies[key2].push(delta);
+        closeBurst();
+        burstSide = sd; burstLen = 1;
+      } else if (delta <= 900) {
+        burstLen++;
+      } else {
+        closeBurst();
+        burstLen = 1;
+      }
+    }
+    closeBurst();   // the original never counted the final burst
+
+    var replySummary = {};
+    ["them", "me"].forEach(function (s) {
+      var arr = replies[s].slice().sort(function (a, b) { return a - b; });
+      var med = median(arr);
+      var avg = arr.length ? arr.reduce(function (a, b) { return a + b; }, 0) / arr.length : 0;
+      var fast = 0;
+      for (var j = 0; j < arr.length; j++) { if (arr[j] <= 60) fast++; else break; }
+      replySummary[s] = {
+        medianSec: Math.round(med), medianHuman: humanDuration(med),
+        avgSec: Math.round(avg), avgHuman: humanDuration(avg),
+        p90Sec: Math.round(quantile(arr, 0.9)), p90Human: humanDuration(quantile(arr, 0.9)),
+        underMinutePct: round1((fast / Math.max(1, arr.length)) * 100),
+        samples: arr.length
+      };
+    });
+
+    silences.sort(function (a, b) { return b.gapDays - a.gapDays; });
+
+    return {
+      gapHours: gapHours,
+      replyWindowHours: replyWindow / 3600,
+      byGap: byGap,
+      firstOfDay: firstOfDay,
+      monthly: Array.from(monthlyInit.keys()).sort().map(function (mk) {
+        var v = monthlyInit.get(mk);
+        return { key: mk, label: v.label, them: v.them, me: v.me };
+      }),
+      reply: replySummary,
+      bursts: { threePlus: bursts, longestRun: maxBurst },
+      silences: silences.slice(0, 10)
+    };
   }
+
+  /* ------------------------------------------------------------ lexicon --- */
+
+  function* lexicalGen(msgs, side, stop, n) {
+    var all = new Map(), bySide = { them: new Map(), me: new Map() };
+    var bigrams = new Map();
+    var emoji = new Map(), emojiSide = { them: new Map(), me: new Map() };
+
+    for (var i = 0; i < n; i++) {
+      if (i % CHUNK === 0 && i) yield (2 * n + i) / (n * 3);
+      if (msgs[i][4] & F_MEDIA) continue;
+      var key = side[i] === SIDE_ME ? "me" : "them";
+      var text = (msgs[i][5] || "").replace(RE_URL, " ");
+
+      RE_EMOJI.lastIndex = 0;
+      var em;
+      while ((em = RE_EMOJI.exec(text)) !== null) {
+        inc(emoji, em[0]); inc(emojiSide[key], em[0]);
+        if (em.index === RE_EMOJI.lastIndex) RE_EMOJI.lastIndex++;
+      }
+
+      RE_WORD.lastIndex = 0;
+      var toks = text.toLowerCase().match(RE_WORD);
+      if (!toks) continue;
+      var kept = [];
+      for (var t = 0; t < toks.length; t++) if (!stop.has(toks[t])) kept.push(toks[t]);
+      for (var j = 0; j < kept.length; j++) {
+        inc(all, kept[j]); inc(bySide[key], kept[j]);
+        if (j + 1 < kept.length) inc(bigrams, kept[j] + " " + kept[j + 1]);
+      }
+    }
+
+    var totalThem = sum(bySide.them), totalMe = sum(bySide.me);
+    var signature = {
+      them: signatureWords(bySide.them, bySide.me, totalThem, totalMe, all),
+      me: signatureWords(bySide.me, bySide.them, totalMe, totalThem, all)
+    };
+
+    return {
+      vocabulary: { all: all.size, them: bySide.them.size, me: bySide.me.size },
+      topWords: topOf(all, 60).map(function (e) {
+        return { word: e[0], count: e[1], them: bySide.them.get(e[0]) || 0, me: bySide.me.get(e[0]) || 0 };
+      }),
+      topThem: topOf(bySide.them, 30).map(pairObj("word")),
+      topMe: topOf(bySide.me, 30).map(pairObj("word")),
+      signature: signature,
+      phrases: topOf(bigrams, 30).map(pairObj("phrase")),
+      emoji: topOf(emoji, 24).map(function (e) {
+        return { emoji: e[0], count: e[1], them: emojiSide.them.get(e[0]) || 0, me: emojiSide.me.get(e[0]) || 0 };
+      }),
+      emojiTotal: sum(emoji)
+    };
+  }
+
+  /* Log-odds ratio with an informative Dirichlet prior (Monroe, Colaresi &
+     Quinn 2008), reported as a z-score. The previous smoothed frequency ratio
+     was unstable for rare words — a word used four times by one side and never
+     by the other scored higher than a genuine habit, which is why the table
+     used to show absurdities like ×120. Dividing by the standard error damps
+     exactly that, so the ranking reflects evidence rather than rarity. */
+  var PRIOR_STRENGTH = 500;
+
+  function signatureWords(mine, theirs, totalMine, totalTheirs, corpus) {
+    var out = [];
+    var corpusTotal = Math.max(1, sum(corpus));
+    totalMine = Math.max(1, totalMine);
+    totalTheirs = Math.max(1, totalTheirs);
+
+    mine.forEach(function (count, word) {
+      if (count < 4) return;
+      var other = theirs.get(word) || 0;
+      var alpha = PRIOR_STRENGTH * ((corpus.get(word) || 0) / corpusTotal);
+      if (alpha <= 0) alpha = 0.01;
+      var a = count + alpha, b = totalMine + PRIOR_STRENGTH - count - alpha;
+      var c = other + alpha, d = totalTheirs + PRIOR_STRENGTH - other - alpha;
+      if (b <= 0 || d <= 0) return;
+      var delta = Math.log(a / b) - Math.log(c / d);
+      var variance = 1 / a + 1 / c;
+      var z = delta / Math.sqrt(variance);
+      out.push({
+        word: word, count: count, other: other,
+        z: Math.round(z * 100) / 100,
+        logOdds: Math.round(delta * 100) / 100
+      });
+    });
+    out.sort(function (a, b) { return b.z - a.z; });
+    return out.slice(0, 20);
+  }
+
+  /* ------------------------------------------------------------- topics --- */
+
+  function* topicsGen(msgs, view, cal, topics, monthLabels, n) {
+    var names = Object.keys(topics);
+    var compiled = [];
+    for (var c = 0; c < names.length; c++) {
+      var re = topicRegex(topics[names[c]] || []);
+      if (re) compiled.push({ name: names[c], re: re });
+    }
+    var months = Array.from(monthLabels.keys()).sort();
+    var monthIdx = new Map(months.map(function (m, ix) { return [m, ix]; }));
+
+    var state = compiled.map(function () {
+      return {
+        all: 0, them: 0, me: 0,
+        hits: new Map(),
+        monthly: new Array(months.length).fill(0),
+        hourly: new Array(24).fill(0),
+        weekday: new Array(7).fill(0),
+        samples: []
+      };
+    });
+
+    for (var i = 0; i < n; i++) {
+      if (i % CHUNK === 0 && i) yield (2 * n + i) / (n * 3);
+      if (msgs[i][4] & F_MEDIA) continue;
+      var text = msgs[i][5] || "";
+      if (!text) continue;
+      var d = cal.days[cal.dayIdx[i]];
+      var sd = view.side[i] === SIDE_ME ? "me" : "them";
+      var mi = monthIdx.get(d.monthKey);
+      var hour = cal.hours[i];
+
+      for (var t = 0; t < compiled.length; t++) {
+        compiled[t].re.lastIndex = 0;
+        var matches = text.match(compiled[t].re);
+        if (!matches) continue;
+        var st = state[t];
+        st.all++; st[sd]++;
+        for (var k = 0; k < matches.length; k++) inc(st.hits, matches[k].toLowerCase());
+        if (mi !== undefined) st.monthly[mi]++;
+        st.hourly[hour]++;
+        st.weekday[d.wd]++;
+        if (st.samples.length < 6 && text.length > 14) {
+          st.samples.push({ index: i, date: d.dateShort, side: sd, text: text.slice(0, 130) });
+        }
+      }
+    }
+
+    var list = compiled.map(function (cc, t) {
+      var st = state[t];
+      return {
+        topic: cc.name,
+        all: st.all, them: st.them, me: st.me,
+        themPct: round1((st.them / Math.max(1, st.all)) * 100),
+        mePct: round1((st.me / Math.max(1, st.all)) * 100),
+        keywords: topOf(st.hits, 8).map(pairObj("word")),
+        monthly: st.monthly, hourly: st.hourly, weekday: st.weekday,
+        samples: st.samples
+      };
+    }).sort(function (a, b) { return b.all - a.all; });
+
+    return {
+      months: months.map(function (m) { return { key: m, label: monthLabels.get(m) }; }),
+      list: list
+    };
+  }
+
+  /* ------------------------------------------------------------ helpers --- */
 
   function computeStreaks(days, daily) {
     if (!days.length) return { longest: { days: 0 }, latest: { days: 0 } };
@@ -368,257 +699,10 @@
     };
   }
 
-  function computeCadence(msgs, view, gapHours) {
-    var n = msgs.length;
-    var thresholds = { "3h": 10800, "6h": 21600, "12h": 43200, "24h": 86400 };
-    var primary = gapHours * 3600;
-    var byGap = {}, k;
-    for (k in thresholds) byGap[k] = { them: 0, me: 0, all: 0 };
-    var firstOfDay = { them: 0, me: 0, all: 0 };
-    var monthlyInit = new Map();
-    var replies = { them: [], me: [] };
-    var bursts = { them: 0, me: 0 };
-    var maxBurst = { them: 1, me: 1 };
-    var silences = [];
-    var seenDays = new Set();
-
-    function sideKey(s) { return s === SIDE_ME ? "me" : "them"; }
-
-    var first = sideKey(view.side[0]);
-    for (k in thresholds) { byGap[k][first]++; byGap[k].all++; }
-    firstOfDay[first]++; firstOfDay.all++;
-    seenDays.add(view.dates[0].iso);
-    var mi0 = getOr(monthlyInit, view.dates[0].monthKey,
-      function () { return { them: 0, me: 0, label: view.dates[0].monthLabel }; });
-    mi0[first]++;
-
-    var burstSide = view.side[0], burstLen = 1;
-
-    function closeBurst() {
-      var key = sideKey(burstSide);
-      if (burstLen >= 3) bursts[key]++;
-      if (burstLen > maxBurst[key]) maxBurst[key] = burstLen;
-    }
-
-    for (var i = 1; i < n; i++) {
-      var delta = Math.max(0, msgs[i][0] - msgs[i - 1][0]);
-      var side = view.side[i], key2 = sideKey(side);
-      var d = view.dates[i];
-
-      if (!seenDays.has(d.iso)) {
-        seenDays.add(d.iso);
-        firstOfDay[key2]++; firstOfDay.all++;
-      }
-      for (k in thresholds) {
-        if (delta >= thresholds[k]) { byGap[k][key2]++; byGap[k].all++; }
-      }
-      if (delta >= primary) {
-        var mi = getOr(monthlyInit, d.monthKey,
-          function () { return { them: 0, me: 0, label: d.monthLabel }; });
-        mi[key2]++;
-      }
-      // silences are independent of the configured gap, so raising --gap above
-      // 24h no longer hides every long silence (a bug in the original)
-      if (delta >= 86400) {
-        silences.push({
-          gapDays: round1(delta / 86400),
-          human: humanDuration(delta),
-          side: key2,
-          who: side,
-          date: d.dateShort,
-          index: i,
-          opening: (msgs[i][5] || "").slice(0, 110)
-        });
-      }
-
-      if (side !== view.side[i - 1]) {
-        if (delta > 0 && delta <= primary) replies[key2].push(delta);
-        closeBurst();
-        burstSide = side; burstLen = 1;
-      } else if (delta <= 900) {
-        burstLen++;
-      } else {
-        closeBurst();
-        burstLen = 1;
-      }
-    }
-    closeBurst();   // the original never counted the final burst
-
-    var replySummary = {};
-    ["them", "me"].forEach(function (s) {
-      var arr = replies[s].slice().sort(function (a, b) { return a - b; });
-      var med = median(arr);
-      var avg = arr.length ? arr.reduce(function (a, b) { return a + b; }, 0) / arr.length : 0;
-      var fast = 0;
-      for (var j = 0; j < arr.length; j++) if (arr[j] <= 60) fast++; else break;
-      replySummary[s] = {
-        medianSec: Math.round(med), medianHuman: humanDuration(med),
-        avgSec: Math.round(avg), avgHuman: humanDuration(avg),
-        p90Sec: Math.round(quantile(arr, 0.9)), p90Human: humanDuration(quantile(arr, 0.9)),
-        underMinutePct: round1((fast / Math.max(1, arr.length)) * 100),
-        samples: arr.length
-      };
-    });
-
-    silences.sort(function (a, b) { return b.gapDays - a.gapDays; });
-
-    return {
-      gapHours: gapHours,
-      byGap: byGap,
-      firstOfDay: firstOfDay,
-      monthly: Array.from(monthlyInit.keys()).sort().map(function (mk) {
-        var v = monthlyInit.get(mk);
-        return { key: mk, label: v.label, them: v.them, me: v.me };
-      }),
-      reply: replySummary,
-      bursts: { threePlus: bursts, longestRun: maxBurst },
-      silences: silences.slice(0, 10)
-    };
-  }
-
-  function computeLexical(msgs, view, stop) {
-    var all = new Map(), bySide = { them: new Map(), me: new Map() };
-    var bigrams = new Map();
-    var emoji = new Map(), emojiSide = { them: new Map(), me: new Map() };
-
-    for (var i = 0; i < msgs.length; i++) {
-      if (msgs[i][4] & F_MEDIA) continue;
-      var key = view.side[i] === SIDE_ME ? "me" : "them";
-      var text = (msgs[i][5] || "").replace(RE_URL, " ");
-
-      RE_EMOJI.lastIndex = 0;
-      var em;
-      while ((em = RE_EMOJI.exec(text)) !== null) {
-        inc(emoji, em[0]); inc(emojiSide[key], em[0]);
-        if (em.index === RE_EMOJI.lastIndex) RE_EMOJI.lastIndex++;
-      }
-
-      var lower = text.toLowerCase();
-      RE_WORD.lastIndex = 0;
-      var toks = lower.match(RE_WORD);
-      if (!toks) continue;
-      var kept = [];
-      for (var t = 0; t < toks.length; t++) {
-        if (!stop.has(toks[t])) kept.push(toks[t]);
-      }
-      for (var j = 0; j < kept.length; j++) {
-        inc(all, kept[j]); inc(bySide[key], kept[j]);
-        if (j + 1 < kept.length) inc(bigrams, kept[j] + " " + kept[j + 1]);
-      }
-    }
-
-    var totalThem = sum(bySide.them), totalMe = sum(bySide.me);
-    var signature = {
-      them: signatureWords(bySide.them, bySide.me, totalThem, totalMe),
-      me: signatureWords(bySide.me, bySide.them, totalMe, totalThem)
-    };
-
-    return {
-      vocabulary: { all: all.size, them: bySide.them.size, me: bySide.me.size },
-      topWords: topOf(all, 60).map(function (e) {
-        return { word: e[0], count: e[1], them: bySide.them.get(e[0]) || 0, me: bySide.me.get(e[0]) || 0 };
-      }),
-      topThem: topOf(bySide.them, 30).map(pairObj("word")),
-      topMe: topOf(bySide.me, 30).map(pairObj("word")),
-      signature: signature,
-      phrases: topOf(bigrams, 30).map(pairObj("phrase")),
-      emoji: topOf(emoji, 24).map(function (e) {
-        return { emoji: e[0], count: e[1], them: emojiSide.them.get(e[0]) || 0, me: emojiSide.me.get(e[0]) || 0 };
-      }),
-      emojiTotal: sum(emoji)
-    };
-  }
-
-  function pairObj(key) {
-    return function (e) { var o = { count: e[1] }; o[key] = e[0]; return o; };
-  }
-
-  function inc(map, k) { map.set(k, (map.get(k) || 0) + 1); }
-  function sum(map) { var s = 0; map.forEach(function (v) { s += v; }); return s; }
-
-  /* Smoothed relative-frequency ratio: how much more often one side reaches
-     for a word than the other, damped by how often it is used at all. */
-  function signatureWords(mine, theirs, totalMine, totalTheirs) {
-    var out = [];
-    totalMine = Math.max(1, totalMine); totalTheirs = Math.max(1, totalTheirs);
-    mine.forEach(function (count, word) {
-      if (count < 4) return;
-      var other = theirs.get(word) || 0;
-      var ratio = ((count + 1) / totalMine) / ((other + 1) / totalTheirs);
-      out.push({ word: word, count: count, other: other, affinity: Math.round(ratio * 100) / 100 });
-    });
-    out.sort(function (a, b) {
-      return (b.affinity * Math.pow(b.count, 0.4)) - (a.affinity * Math.pow(a.count, 0.4));
-    });
-    return out.slice(0, 20);
-  }
-
-  function computeTopics(msgs, view, topics, monthLabels) {
-    var names = Object.keys(topics);
-    var compiled = names.map(function (name) {
-      return { name: name, re: topicRegex(topics[name]) };
-    });
-    var months = Array.from(monthLabels.keys()).sort();
-    var monthIdx = new Map(months.map(function (m, i) { return [m, i]; }));
-
-    var state = compiled.map(function () {
-      return {
-        all: 0, them: 0, me: 0,
-        hits: new Map(),
-        monthly: new Array(months.length).fill(0),
-        hourly: new Array(24).fill(0),
-        weekday: new Array(7).fill(0),
-        samples: []
-      };
-    });
-
-    for (var i = 0; i < msgs.length; i++) {
-      if (msgs[i][4] & F_MEDIA) continue;
-      var text = msgs[i][5] || "";
-      if (!text) continue;
-      var d = view.dates[i];
-      var side = view.side[i] === SIDE_ME ? "me" : "them";
-      var mi = monthIdx.get(d.monthKey);
-
-      for (var t = 0; t < compiled.length; t++) {
-        compiled[t].re.lastIndex = 0;
-        var matches = text.match(compiled[t].re);
-        if (!matches) continue;
-        var s = state[t];
-        s.all++; s[side]++;
-        for (var k = 0; k < matches.length; k++) inc(s.hits, matches[k].toLowerCase());
-        if (mi !== undefined) s.monthly[mi]++;
-        s.hourly[d.hour]++;
-        s.weekday[d.wd]++;
-        if (s.samples.length < 6 && text.length > 14) {
-          s.samples.push({ index: i, date: d.dateShort, side: side, text: text.slice(0, 130) });
-        }
-      }
-    }
-
-    var list = compiled.map(function (c, t) {
-      var s = state[t];
-      return {
-        topic: c.name,
-        all: s.all, them: s.them, me: s.me,
-        themPct: round1((s.them / Math.max(1, s.all)) * 100),
-        mePct: round1((s.me / Math.max(1, s.all)) * 100),
-        keywords: topOf(s.hits, 8).map(pairObj("word")),
-        monthly: s.monthly, hourly: s.hourly, weekday: s.weekday,
-        samples: s.samples
-      };
-    }).sort(function (a, b) { return b.all - a.all; });
-
-    return {
-      months: months.map(function (m) { return { key: m, label: monthLabels.get(m) }; }),
-      list: list
-    };
-  }
-
   /* Messages from different apps within the same minute are not one
      conversation. Clustering happens per platform, then the blocks are laid
      along a single chronological spine. */
-  function computeSessions(msgs, view) {
+  function computeSessions(msgs) {
     var gap = 35 * 60;
     var open = {}, sessions = [];
     for (var i = 0; i < msgs.length; i++) {
@@ -641,13 +725,45 @@
     return sessions;
   }
 
+  /* ---------------------------------------------------------- the drivers -- */
+
+  function run(payload, opts) {
+    var it = runGen(payload, opts), step;
+    do { step = it.next(); } while (!step.done);
+    return step.value;
+  }
+
+  /* Chunked, so the tab stays responsive and a progress bar can move while a
+     large archive is analysed. */
+  function runAsync(payload, opts, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var it = runGen(payload, opts);
+      function pump() {
+        try {
+          var started = (root.performance || Date).now();
+          var step;
+          do {
+            step = it.next();
+            if (step.done) { resolve(step.value); return; }
+          } while ((root.performance || Date).now() - started < 24);
+          if (onProgress) onProgress(step.value || 0);
+          (root.requestAnimationFrame || setTimeout)(pump, 0);
+        } catch (e) { reject(e); }
+      }
+      pump();
+    });
+  }
+
   root.DesVuAnalytics = {
     run: run,
+    runAsync: runAsync,
     DAY_NAMES: DAY_NAMES,
     MONTH_NAMES: MONTH_NAMES,
     STOPWORDS: STOPWORDS,
     TOPICS: TOPICS,
-    dateFields: dateFields,
+    F_MEDIA: F_MEDIA,
+    F_DELETED: F_DELETED,
+    F_SHARE: F_SHARE,
     humanDuration: humanDuration,
     formatClock: formatClock
   };

@@ -9,7 +9,7 @@
   var A = root.DesVuAnalytics;
   var PLAT = ["wp", "ig", "tg"];
   var PLAT_NAME = { wp: "WhatsApp", ig: "Instagram", tg: "Telegram" };
-  var F_MEDIA = 1, F_DELETED = 2;
+  var F_MEDIA = 1, F_DELETED = 2, F_SHARE = 4;
   var SIDE_ME = 1;
 
   var DV = root.DV = root.DV || {};
@@ -23,6 +23,8 @@
     hits: [],
     hitAt: -1,
     collapsed: new Set(),
+    expanded: new Set(),
+    topics: null,
     rows: [],
     total: 0,
     measured: new Map(),
@@ -186,11 +188,11 @@
     var m = S.payload.msgs[i];
     if ((m[5] || "").toLowerCase().indexOf(q) !== -1) return true;
     if ((S.payload.names[m[2]] || "").toLowerCase().indexOf(q) !== -1) return true;
-    return S.stats.view.dates[i].dateShort.toLowerCase().indexOf(q) !== -1;
+    return S.stats.view.date(i).dateShort.toLowerCase().indexOf(q) !== -1;
   }
 
   function rowKey(r) {
-    if (r.type === "msg") return "m" + r.i + (r.grouped ? "g" : "");
+    if (r.type === "msg") return "m" + r.i + (r.grouped ? "g" : "") + (r.collapsed ? "c" : "");
     return r.type === "date" ? "d" + r.iso : "s" + r.sid;
   }
 
@@ -203,7 +205,7 @@
     var lastIso = null, matched = 0, prev = -1;
 
     function pushDate(i) {
-      var d = st.view.dates[i];
+      var d = st.view.date(i);
       if (d.iso === lastIso) return;
       lastIso = d.iso;
       prev = -1;
@@ -219,7 +221,11 @@
         p.msgs[prev][2] === m[2] &&
         p.msgs[prev][3] === m[3] &&
         (m[0] - p.msgs[prev][0]) <= 600;
-      rows.push({ type: "msg", i: i, grouped: grouped, est: estimateMsgHeight(m[5], m[4] & F_MEDIA, grouped) });
+      var collapsed = isCollapsible(m) && !S.expanded.has(i);
+      rows.push({
+        type: "msg", i: i, grouped: grouped, collapsed: collapsed,
+        est: estimateMsgHeight(collapsed ? "x".repeat(90) : m[5], m[4] & F_MEDIA, grouped)
+      });
       prev = i;
       if (S.query) hits.push(rows.length - 1);
     }
@@ -237,7 +243,7 @@
         var collapsed = S.collapsed.has(sess.id);
         rows.push({
           type: "session", sid: sess.id, plat: PLAT[sess.plat], count: keep.length,
-          time: st.view.dates[keep[0]].timeLabel, collapsed: collapsed, est: H_SESSION
+          time: st.view.time(keep[0]), collapsed: collapsed, est: H_SESSION
         });
         prev = -1;
         if (!collapsed) for (var j = 0; j < keep.length; j++) pushMsg(keep[j]);
@@ -287,10 +293,58 @@
     return best;
   }
 
+  var LONG_MESSAGE = 280;     // any message this long is worth folding away
+  var LONG_CAPTION = 140;     // a share only folds once its caption is large
+
+  /* A reel with a four-word caption is better shown in full — folding it would
+     make the bubble longer than the thing it replaced. */
+  function isCollapsible(m) {
+    var len = (m[5] || "").length;
+    return (m[4] & F_SHARE) ? len > LONG_CAPTION : len > LONG_MESSAGE;
+  }
+
+  function shareLabel(text) {
+    if (/\/(?:reel|reels)\//i.test(text) || /youtube\.com\/shorts/i.test(text)) return "sent a reel";
+    if (/tiktok\.com\/@/i.test(text)) return "sent a TikTok";
+    if (/\/tv\//i.test(text)) return "sent a video";
+    if (/\/p\//i.test(text)) return "sent a post";
+    return "shared a link";
+  }
+
+  /* A shared reel carries its whole caption. Printing it in full buries the
+     conversation, so it collapses to the label and an opening fragment — the
+     text itself is untouched in the payload, so search still finds it, and a
+     match forces the bubble open so the hit is visible. */
+  function messageBody(m, i) {
+    var text = m[5] || "";
+    var share = (m[4] & F_SHARE) !== 0;
+    if (!isCollapsible(m)) {
+      if (!share) return highlight(text);
+      // short caption: keep it, but swap the bare permalink for the label
+      var rest = text.replace(RE_LINK, " ").replace(/\s+/g, " ").trim();
+      return '<span class="dv-share">' + esc(shareLabel(text)) + "</span>" +
+        (rest ? '<span class="dv-share__peek">' + highlight(rest) + "</span>" : "");
+    }
+
+    var hit = S.query && text.toLowerCase().indexOf(S.query) !== -1;
+    if (S.expanded.has(i) || hit) {
+      return highlight(text) +
+        ' <button class="dv-more" data-more="' + i + '">show less</button>';
+    }
+    var peek = text.replace(RE_LINK, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+    var label = share ? shareLabel(text) : "long message";
+    return '<span class="dv-share">' + esc(label) + "</span>" +
+      (peek ? '<span class="dv-share__peek">' + esc(peek) + "…</span>" : "") +
+      '<button class="dv-more" data-more="' + i + '">' +
+      (share ? "show caption" : "show all") + "</button>";
+  }
+
+  var RE_LINK = /https?:\/\/\S+|www\.\S+/gi;
+
   function renderMsg(r) {
     var p = S.payload, m = p.msgs[r.i], st = S.stats;
     var side = st.view.side[r.i] === SIDE_ME ? "me" : "them";
-    var d = st.view.dates[r.i];
+    var d = st.view.date(r.i);
     var plat = PLAT[m[3]];
     var media = (m[4] & F_MEDIA) !== 0, deleted = (m[4] & F_DELETED) !== 0;
     var body;
@@ -299,7 +353,7 @@
     } else if (deleted) {
       body = '<span class="dv-bubble__media">' + esc(m[5]) + "</span>";
     } else {
-      body = highlight(m[5]);
+      body = messageBody(m, r.i);
     }
     // The name heads a run, not every line; the platform rides along as a dot
     // with a label for assistive tech rather than another block of mono text.
@@ -308,7 +362,8 @@
       esc(p.names[m[2]]) + '<span class="dv-sr"> on ' + PLAT_NAME[plat] + "</span></p>";
     // The timestamp floats after the text, so it settles on the last line when
     // there is room instead of stretching a header across the bubble.
-    var when = '<time class="dv-bubble__when" datetime="' + d.iso + '">' + esc(d.timeLabel) + "</time>";
+    var when = '<time class="dv-bubble__when" datetime="' + d.iso + '">' +
+      esc(st.view.time(r.i)) + "</time>";
 
     return '<div class="dv-msg dv-msg--' + side + (r.grouped ? " is-run" : "") +
       '" data-i="' + r.i + '"><div class="dv-bubble">' + who +
@@ -562,7 +617,7 @@
       '<div class="dv-two">' +
       card("Who texted first", "Initiations across five definitions of a fresh start",
         legend() + '<div class="dv-rows-stat">' + initRows + "</div>") +
-      card("Reply speed and bursts", "Turn-taking latency inside a " + c.gapHours + "h session window", reply) +
+      card("Reply speed and bursts", "Turn-taking latency, counting replies sent within " + c.replyWindowHours + "h", reply) +
       "</div>" +
       card("Longest silences, and who broke them", "Gaps of a day or more, newest message that ended each one", silences) +
       card("Volume over time", "Messages and words, split between both sides",
@@ -612,7 +667,9 @@
       card("When you talk", "Messages by weekday and hour of day — darker means busier",
         '<div id="dv-circ" class="dv-table-wrap"></div>' + rampKey("a"), head) +
       card("What you talk about", "Topic intensity; each row is a theme, each column a slice of time",
-        '<div id="dv-topics" class="dv-table-wrap"></div>' + rampKey("b"), topicHead) +
+        '<div id="dv-topics" class="dv-table-wrap"></div>' + rampKey("b"),
+        '<div style="display:flex;gap:8px;align-items:center">' +
+        '<button class="dv-btn dv-btn--sm" id="dv-edit-topics">Edit topics</button>' + topicHead + "</div>") +
       card("Every day at a glance", "One square per calendar day across the whole archive",
         '<div class="dv-table-wrap" id="dv-cal"></div>' + rampKey("a")) +
       '<div class="dv-two">' +
@@ -753,9 +810,9 @@
       card("Most used words", "Stopwords removed, 3 letters and up — click a word to find it in the chronicle",
         '<div class="dv-chips">' + chips + "</div>") +
       '<div class="dv-two">' +
-      card("Signature words — " + p.participants.them, "Words this side reaches for far more than the other",
+      card("Signature words — " + p.participants.them, "Log-odds z-score against the other side; higher means more distinctive",
         sigTable(lx.signature.them)) +
-      card("Signature words — " + p.participants.me, "Words this side reaches for far more than the other",
+      card("Signature words — " + p.participants.me, "Log-odds z-score against the other side; higher means more distinctive",
         sigTable(lx.signature.me)) +
       "</div>" +
       '<div class="dv-two">' +
@@ -773,10 +830,10 @@
   function sigTable(list) {
     if (!list.length) return '<p class="dv-empty">Not enough text yet.</p>';
     return '<div class="dv-table-wrap"><table class="dv-table"><thead><tr><th>Word</th><th>Used</th>' +
-      "<th>Other side</th><th>Affinity</th></tr></thead><tbody>" +
+      "<th>Other side</th><th>Strength</th></tr></thead><tbody>" +
       list.map(function (w) {
         return '<tr data-word="' + esc(w.word) + '"><td class="dv-table__key">' + esc(w.word) + "</td><td>" +
-          nf(w.count) + "</td><td>" + nf(w.other) + "</td><td>×" + w.affinity + "</td></tr>";
+          nf(w.count) + "</td><td>" + nf(w.other) + "</td><td>" + w.z.toFixed(1) + "</td></tr>";
       }).join("") + "</tbody></table></div>";
   }
 
@@ -854,13 +911,43 @@
   }
   DV.renderAll = renderAll;
 
-  function recompute(opts) {
+  function analysisOptions() {
+    return { gapHours: S.gapHours, swap: S.swap, topics: S.topics || undefined };
+  }
+
+  function recompute(opts, label) {
     Object.assign(S, opts || {});
-    S.stats = A.run(S.payload, { gapHours: S.gapHours, swap: S.swap });
-    S.measured.clear();
-    renderAll();
+    showLoading(label || "Recomputing…");
+    return A.runAsync(S.payload, analysisOptions(), setLoading).then(function (stats) {
+      S.stats = stats;
+      S.measured.clear();
+      renderAll();
+      hideLoading();
+    });
   }
   DV.recompute = recompute;
+
+  function topicsToText(t) {
+    return Object.keys(t).map(function (k) { return k + ": " + t[k].join(", "); }).join("\n");
+  }
+  function textToTopics(text) {
+    var out = {};
+    text.split(/\n+/).forEach(function (line) {
+      var at = line.indexOf(":");
+      if (at < 1) return;
+      var name = line.slice(0, at).trim();
+      var words = line.slice(at + 1).split(",").map(function (w) { return w.trim(); }).filter(Boolean);
+      if (name && words.length) out[name] = words;
+    });
+    return out;
+  }
+  function loadTopics() {
+    try {
+      var raw = localStorage.getItem("desvu.topics");
+      if (raw) { var t = JSON.parse(raw); if (t && Object.keys(t).length) return t; }
+    } catch (e) {}
+    return null;
+  }
 
   /* ------------------------------------------------------------- exports -- */
 
@@ -877,10 +964,11 @@
     var p = S.payload, st = S.stats;
     var out = ["timestamp,date,time,platform,side,sender,is_media,text"];
     for (var i = 0; i < p.msgs.length; i++) {
-      var m = p.msgs[i], d = st.view.dates[i];
+      var m = p.msgs[i], d = st.view.date(i);
       out.push([
-        d.iso + "T" + String(d.hour).padStart(2, "0") + ":" + String(d.min).padStart(2, "0"),
-        d.dateShort, d.timeLabel, PLAT[m[3]],
+        d.iso + "T" + String(st.view.hours[i]).padStart(2, "0") + ":" +
+          String(st.view.mins[i]).padStart(2, "0"),
+        d.dateShort, st.view.time(i), PLAT[m[3]],
         st.view.side[i] === SIDE_ME ? "me" : "them",
         q(p.names[m[2]]), (m[4] & F_MEDIA) ? "1" : "0", q(m[5])
       ].join(","));
@@ -932,14 +1020,16 @@
     on("#dv-swap", "click", function () {
       S.swap = !S.swap;
       var p = S.payload.participants, tmp = p.them; p.them = p.me; p.me = tmp;
-      recompute();
-      toast("Sides swapped — " + p.them + " is now on the left.");
+      recompute(null, "Swapping sides…").then(function () {
+        toast("Sides swapped — " + p.them + " is now on the left.");
+      });
     });
 
     on("#dv-gap", "change", function (e) {
       S.gapHours = +e.target.value;
-      recompute();
-      toast("Session gap set to " + S.gapHours + " hours.");
+      recompute(null, "Recomputing sessions…").then(function () {
+        toast("Session gap set to " + S.gapHours + " hours. Reply speed is unaffected.");
+      });
     });
 
     on("#dv-theme", "click", function () {
@@ -947,6 +1037,22 @@
       var next = cur === "light" ? "dark" : cur === "dark" ? "light" : "light";
       doc.documentElement.setAttribute("data-theme", next);
       try { localStorage.setItem("desvu.theme", next); } catch (e) {}
+    });
+
+    on("#dv-topics-cancel", "click", function () { $("#dv-topics-modal").close(); });
+    on("#dv-topics-reset", "click", function () {
+      $("#dv-topics-text").value = topicsToText(A.TOPICS);
+    });
+    on("#dv-topics-save", "click", function () {
+      var t = textToTopics($("#dv-topics-text").value);
+      if (!Object.keys(t).length) { toast("Add at least one topic line."); return; }
+      S.topics = t;
+      try { localStorage.setItem("desvu.topics", JSON.stringify(t)); } catch (e) {}
+      $("#dv-topics-modal").close();
+      recompute(null, "Recomputing topics…").then(function () {
+        switchPanel("rhythms");
+        toast(Object.keys(t).length + " topics saved for this browser.");
+      });
     });
 
     on("#dv-export-json", "click", DV.exportJson);
@@ -961,10 +1067,26 @@
     // delegated interactions across every panel
     doc.addEventListener("click", function (e) {
       var t = e.target;
+      if (t.closest && t.closest("#dv-edit-topics")) {
+        var ta = $("#dv-topics-text");
+        ta.value = topicsToText(S.topics || A.TOPICS);
+        $("#dv-topics-modal").showModal();
+        ta.scrollTop = 0;
+        return;
+      }
       var session = t.closest && t.closest("[data-sid]");
       if (session) {
         var id = +session.dataset.sid;
         S.collapsed.has(id) ? S.collapsed.delete(id) : S.collapsed.add(id);
+        buildRows();
+        return;
+      }
+      var more = t.closest && t.closest("[data-more]");
+      if (more) {
+        var mi = +more.dataset.more;
+        S.expanded.has(mi) ? S.expanded.delete(mi) : S.expanded.add(mi);
+        S.measured.delete("m" + mi); S.measured.delete("m" + mi + "g");
+        S.measured.delete("m" + mi + "c"); S.measured.delete("m" + mi + "gc");
         buildRows();
         return;
       }
@@ -1082,7 +1204,48 @@
     "</dialog>"
   ].join("\n");
 
+  SHELL += [
+    '<div class="dv-loading" id="dv-loading" role="status" aria-live="polite">',
+    '  <div class="dv-loading__box">',
+    '    <span class="dv-wordmark" style="font-size:var(--step-2)">dés vu</span>',
+    '    <p id="dv-loading-label">Reading the archive…</p>',
+    '    <div class="dv-progress"><i id="dv-loading-bar"></i></div>',
+    "  </div>",
+    "</div>",
+    '<dialog class="dv-modal" id="dv-topics-modal">',
+    '  <div class="dv-modal__body">',
+    "    <h2>Topics</h2>",
+    '    <p style="color:var(--text-2);font-size:var(--step--1);margin-bottom:12px">',
+    "      One topic per line, as <b>Name: word, word, word</b>. Keywords match whole words and are",
+    "      case-insensitive; Hindi and other scripts work. Saved in this browser only.</p>",
+    '    <textarea class="dv-input" id="dv-topics-text" rows="12" spellcheck="false"',
+    '      style="font-family:var(--font-mono);font-size:var(--step--1);line-height:1.5;resize:vertical"></textarea>',
+    "  </div>",
+    '  <div class="dv-modal__foot">',
+    '    <button class="dv-btn dv-btn--ghost" id="dv-topics-reset">Reset to defaults</button>',
+    '    <button class="dv-btn" id="dv-topics-cancel">Cancel</button>',
+    '    <button class="dv-btn dv-btn--primary" id="dv-topics-save">Save and recompute</button>',
+    "  </div>",
+    "</dialog>"
+  ].join("\n");
+
   DV.SHELL = SHELL;
+
+  function showLoading(label) {
+    var node = $("#dv-loading");
+    if (!node) return;
+    $("#dv-loading-label").textContent = label || "Reading the archive…";
+    $("#dv-loading-bar").style.width = "2%";
+    node.classList.add("is-on");
+  }
+  function setLoading(frac) {
+    var bar = $("#dv-loading-bar");
+    if (bar) bar.style.width = Math.max(2, Math.min(100, Math.round(frac * 100))) + "%";
+  }
+  function hideLoading() {
+    var node = $("#dv-loading");
+    if (node) node.classList.remove("is-on");
+  }
 
   DV.mountShell = function (target) {
     var host = target || $("#dv-app-root") || doc.body;
@@ -1093,7 +1256,7 @@
     if (!$("#dv-app")) DV.mountShell();
     S.payload = payload;
     S.gapHours = (payload.config && payload.config.gapHours) || 6;
-    S.stats = A.run(payload, { gapHours: S.gapHours, swap: false });
+    S.topics = loadTopics();
 
     try {
       var saved = localStorage.getItem("desvu.theme");
@@ -1113,19 +1276,30 @@
     var title = payload.meta.name + " — " + payload.participants.them + " & " + payload.participants.me;
     doc.title = title;
 
-    var monthSel = $("#dv-month");
-    if (monthSel) {
-      S.stats.volume.monthly.forEach(function (m) {
-        monthSel.appendChild(el("option", { value: m.key, text: m.label + " (" + nf(m.all) + ")" }));
-      });
-    }
     var gapSel = $("#dv-gap");
     if (gapSel) gapSel.value = String(S.gapHours);
 
     initTooltips();
     initSpotlight();
     bindChrome();
-    renderAll();
     switchPanel("chronicle");
+    showLoading("Analysing " + nf(payload.msgs.length) + " messages…");
+
+    return A.runAsync(payload, analysisOptions(), setLoading).then(function (stats) {
+      S.stats = stats;
+      var monthSel2 = $("#dv-month");
+      if (monthSel2 && !monthSel2.dataset.filled) {
+        monthSel2.dataset.filled = "1";
+        stats.volume.monthly.forEach(function (m) {
+          monthSel2.appendChild(el("option", { value: m.key, text: m.label + " (" + nf(m.all) + ")" }));
+        });
+      }
+      renderAll();
+      hideLoading();
+    }).catch(function (err) {
+      hideLoading();
+      toast("Could not analyse this archive: " + (err && err.message ? err.message : err));
+      throw err;
+    });
   };
 })(window, document);

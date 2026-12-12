@@ -12,7 +12,20 @@
 
   var PLATFORMS = ["wp", "ig", "tg"];
   var P_WP = 0, P_IG = 1, P_TG = 2;
-  var F_MEDIA = 1, F_DELETED = 2;
+  var F_MEDIA = 1, F_DELETED = 2, F_SHARE = 4;
+
+  /* A shared reel or post arrives as its whole caption, which can run to
+     hundreds of words and swamps the reading column. Flag it here; the
+     renderer collapses it to "sent a reel" plus an opening fragment. */
+  var RE_SHARE = /(?:instagram\.com|instagr\.am)\/(?:reel|reels|p|tv)\/|(?:youtube\.com\/shorts|tiktok\.com\/@)/i;
+
+  function shareFlag(text) { return RE_SHARE.test(text || "") ? F_SHARE : 0; }
+
+  /* WhatsApp localises every placeholder: <Media omitted>, <Multimedia
+     omitido>, <Medien ausgeschlossen>. Matching the *shape* — a whole message
+     wrapped in angle brackets — catches all of them, in any language, which a
+     list of English strings never could. */
+  var RE_MEDIA_SHAPE = /^<[^<>]{1,70}>$/;
 
   /* ---------------------------------------------------------------- text -- */
 
@@ -31,7 +44,7 @@
 
   /* Meta exports UTF-8 bytes re-read as Latin-1. Repair only when the string
      actually carries the mojibake signature, so clean text is never mangled. */
-  var MOJI = /[Â-ÅÐâ][\u0080-¿]/;
+  var MOJI = /[Â-ô][\u0080-¿]/;
   function fixMeta(s) {
     if (!s || !MOJI.test(s)) return s;
     try {
@@ -225,8 +238,8 @@
       }
       var body = r.body.trim();
       var low = body.toLowerCase();
-      var flags = 0;
-      if (hasAny(low, WA_MEDIA)) flags |= F_MEDIA;
+      var flags = shareFlag(body);
+      if (RE_MEDIA_SHAPE.test(body) || hasAny(low, WA_MEDIA)) flags |= F_MEDIA;
       if (hasAny(low, WA_DELETED) && body.length < 60) flags |= F_DELETED;
       out.push({ ts: ts, sender: r.sender, text: body, plat: P_WP, flags: flags });
     }
@@ -239,14 +252,20 @@
     return new DOMParser().parseFromString(html, "text/html");
   }
 
-  function textOf(el) {
+  function textOf(el, excludeSelector) {
     if (!el) return "";
     // preserve <br> as newlines before flattening
     var c = el.cloneNode(true);
+    if (excludeSelector) {
+      var drop = c.querySelectorAll(excludeSelector);
+      for (var d = 0; d < drop.length; d++) drop[d].parentNode.removeChild(drop[d]);
+    }
     var brs = c.querySelectorAll("br");
     for (var i = 0; i < brs.length; i++) brs[i].replaceWith("\n");
     return clean(c.textContent || "").replace(/[ \t]+\n/g, "\n").trim();
   }
+
+  var IG_NOT_BODY = "._a6-h, ._2pim, ._a6-o, ._2lem, h2";
 
   function parseInstagramHtml(html) {
     var d = doc(html);
@@ -261,8 +280,11 @@
       var ts = parseTextDate(textOf(when));
       if (ts === null) continue;
       var sender = fixMeta(textOf(who));
-      var txt = fixMeta(textOf(body));
-      var flags = 0;
+      // Meta nests the author and timestamp *inside* the body container, so
+      // the message text has to be read with those subtrees removed or the
+      // sender's name ends up glued to the front of every message.
+      var txt = fixMeta(textOf(body, IG_NOT_BODY));
+      var flags = shareFlag(txt);
       if (!txt || b.querySelector("img, video, audio")) {
         flags |= F_MEDIA;
         if (!txt) txt = "<media omitted>";
@@ -291,7 +313,7 @@
       if (ts === null) continue;
       var bodyEl = b.querySelector(".text");
       var txt = textOf(bodyEl);
-      var flags = 0;
+      var flags = shareFlag(txt);
       if (b.querySelector(".media_wrap, .photo_wrap, .video_file_wrap, .sticker_wrap")) {
         flags |= F_MEDIA;
         if (!txt) txt = "<media omitted>";
@@ -345,7 +367,12 @@
         ts = wallClock(ts);
         sender = fixMeta(m.sender_name || "Unknown");
         txt = fixMeta(typeof m.content === "string" ? m.content : "");
-        if (m.photos || m.videos || m.audio_files || m.share || m.sticker) {
+        if (m.share) {
+          flags |= F_SHARE;
+          if (!txt && m.share.share_text) txt = fixMeta(m.share.share_text);
+          if (m.share.link) txt = (txt ? txt + "\n" : "") + m.share.link;
+        }
+        if (m.photos || m.videos || m.audio_files || m.sticker) {
           flags |= F_MEDIA;
           if (!txt) txt = "<media omitted>";
         }
@@ -367,6 +394,7 @@
       if (ts === null || !sender) continue;
       txt = (txt || "").trim();
       if (!txt) continue;
+      flags |= shareFlag(txt);
       out.push({ ts: ts, sender: String(sender), text: txt, plat: plat, flags: flags });
     }
     return { messages: out };
@@ -561,6 +589,7 @@
     PLATFORMS: PLATFORMS,
     F_MEDIA: F_MEDIA,
     F_DELETED: F_DELETED,
+    F_SHARE: F_SHARE,
     clean: clean,
     fixMeta: fixMeta,
     parseOne: parseOne,
