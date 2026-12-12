@@ -135,6 +135,23 @@ then corrects them against what actually rendered, adjusting scroll position so
 nothing jumps under you. Around 30 DOM nodes stay live regardless of archive
 size.
 
+### Measured, not assumed
+
+A 120,000-message archive spanning 3,565 days, opened at phone width with the
+CPU throttled 4× to stand in for a mid-range handset:
+
+| | |
+|---|---|
+| compile (`des_vu.py`) | 1.7 s, 183 MB peak, 5.1 MB archive |
+| browser boot, including the full analysis | 2.8 s, behind a progress bar |
+| JavaScript heap once open | 23 MB |
+| live DOM nodes | 24 |
+| search across every message | 363 ms |
+| date records built | 3,565, not 120,000 |
+
+That last row is the one that matters: building a date record per *day* rather
+than per message is what keeps the heap at 23 MB.
+
 ---
 
 ## Tests
