@@ -749,7 +749,8 @@
         "<th>When</th><th>Opening line</th></tr></thead><tbody>" +
         c.silences.map(function (s) {
           return '<tr data-jump="' + s.index + '"><td class="dv-table__key">' + esc(s.human) + "</td><td>" +
-            esc(s.side === "me" ? p.participants.me : p.participants.them) + "</td><td>" + esc(s.date) +
+            esc(s.side === "me" ? p.participants.me : p.participants.them) +
+            '</td><td style="white-space:nowrap;font-variant-numeric:tabular-nums">' + esc(s.date) +
             '</td><td style="white-space:normal">' + esc(s.opening) + "</td></tr>";
         }).join("") + "</tbody></table></div>"
       : '<p class="dv-empty">No silence longer than a day.</p>';
@@ -765,7 +766,8 @@
         legend() + '<div class="dv-rows-stat">' + initRows + "</div>") +
       card("Reply speed and bursts", "Turn-taking latency, counting replies sent within " + c.replyWindowHours + "h", reply) +
       "</div>" +
-      card("Longest silences, and who broke them", "Gaps of a day or more, newest message that ended each one", silences) +
+      card("Longest silences, and who broke them",
+        "Every gap of a day or more, newest first, with the message that ended it", silences) +
       card("Volume over time", "Each band is one speaker; the upper edge is the total",
         legend() + '<div id="dv-volume-chart"></div><div id="dv-volume" hidden></div>', volumeHead);
 
