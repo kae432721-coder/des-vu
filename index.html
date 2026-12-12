@@ -112,6 +112,50 @@
       </p>
     </section>
 
+    <div class="dv-two" id="support" style="margin-top:32px">
+
+      <section class="dv-card dv-card--spot">
+        <h2 class="dv-card__title">Buy me a coffee</h2>
+        <p class="dv-card__sub">dés vu is free, has no server to pay for, and will stay that way</p>
+        <p style="color:var(--text-2);font-size:var(--step--1);margin-top:12px;line-height:1.65">
+          There is nothing to unlock and no pro tier — the whole thing runs on your own machine.
+          If it dug something out of your archives that you were glad to find again, a coffee is a
+          kind way to say so.
+        </p>
+        <a class="dv-btn" style="margin-top:16px;display:inline-flex"
+           href="https://buymeacoffee.com/neverine" target="_blank" rel="noopener noreferrer">
+          ☕ Buy me a coffee
+        </a>
+      </section>
+
+      <section class="dv-card dv-card--spot">
+        <h2 class="dv-card__title">Suggest a change</h2>
+        <p class="dv-card__sub">Something parsed badly, or an idea for what to measure next</p>
+        <form id="dv-suggest" style="margin-top:14px;display:flex;flex-direction:column;gap:10px">
+          <label class="dv-sr" for="dv-suggest-kind">What kind of suggestion</label>
+          <select class="dv-select" id="dv-suggest-kind" style="width:100%">
+            <option value="An export parsed badly">An export parsed badly</option>
+            <option value="An idea for a new statistic">An idea for a new statistic</option>
+            <option value="Something in the interface">Something in the interface</option>
+            <option value="Something else">Something else</option>
+          </select>
+          <label class="dv-sr" for="dv-suggest-subject">One-line summary</label>
+          <input class="dv-input" id="dv-suggest-subject" type="text" maxlength="120"
+                 placeholder="One line — what happened, or what you want">
+          <label class="dv-sr" for="dv-suggest-body">Details</label>
+          <textarea class="dv-input" id="dv-suggest-body" rows="4" style="resize:vertical"
+                    placeholder="Which app the export came from, what you expected, what you got."></textarea>
+          <button class="dv-btn" type="submit" style="align-self:flex-start">Send it to me</button>
+        </form>
+        <p style="color:var(--text-3);font-size:var(--step--2);margin-top:12px;line-height:1.6">
+          This opens your own mail app with the message ready — the page sends nothing itself,
+          and never sees your chats. Please do not paste private messages in; a line or two of a
+          shape that broke is enough.
+        </p>
+      </section>
+
+    </div>
+
     <footer class="dv-foot">
       <span>dés vu — curated memory &amp; temporal chat intelligence</span>
       <span>Runs entirely on-device</span>
@@ -122,8 +166,8 @@
 <div id="dv-app-root"></div>
 
 <script src="assets/engine.js?v=3.1.0"></script>
-<script src="assets/analyze.js?v=3.1.0"></script>
-<script src="assets/ui.js?v=3.1.0"></script>
+<script src="assets/analyze.js?v=3.1.1"></script>
+<script src="assets/ui.js?v=3.1.1"></script>
 <script>
 (function () {
   "use strict";
@@ -320,8 +364,8 @@
       var payload = buildPayload();
       var parts = await Promise.all([
         fetch("assets/desvu.css?v=3.1.0").then(function (r) { return r.text(); }),
-        fetch("assets/analyze.js?v=3.1.0").then(function (r) { return r.text(); }),
-        fetch("assets/ui.js?v=3.1.0").then(function (r) { return r.text(); }),
+        fetch("assets/analyze.js?v=3.1.1").then(function (r) { return r.text(); }),
+        fetch("assets/ui.js?v=3.1.1").then(function (r) { return r.text(); }),
         fetch("assets/archive.tpl.html?v=3.1.0").then(function (r) { return r.text(); })
       ]);
       var html = parts[3]
@@ -375,6 +419,29 @@
     }
     return lines.join("\n");
   }
+})();
+</script>
+<script>
+(function () {
+  "use strict";
+  var form = document.getElementById("dv-suggest");
+  if (!form) return;
+  var TO = "kae432721@gmail.com";
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var kind = document.getElementById("dv-suggest-kind").value;
+    var subject = document.getElementById("dv-suggest-subject").value.trim();
+    var body = document.getElementById("dv-suggest-body").value.trim();
+
+    var line = subject ? kind + " — " + subject : kind;
+    var text = body ? body + "\n\n—\nSent from the dés vu page (" + kind + ")"
+                    : "—\nSent from the dés vu page (" + kind + ")";
+
+    window.location.href = "mailto:" + TO +
+      "?subject=" + encodeURIComponent("[dés vu] " + line) +
+      "&body=" + encodeURIComponent(text);
+  });
 })();
 </script>
 </body>
