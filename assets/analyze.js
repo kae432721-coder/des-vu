@@ -512,7 +512,8 @@
       }),
       reply: replySummary,
       bursts: { threePlus: bursts, longestRun: maxBurst },
-      silences: silences.slice(0, 10)
+      // every gap of a day or more, not just the ten longest
+      silences: silences
     };
   }
 
