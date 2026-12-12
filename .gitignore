@@ -5,3 +5,5 @@ payload.json
 __pycache__/
 *.pyc
 .DS_Store
+node_modules
+tests/fixtures/
