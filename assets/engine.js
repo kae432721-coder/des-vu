@@ -116,6 +116,18 @@
     return { y: c, mo: b, d: a };
   }
 
+  /* Instagram's own exports print the am/pm marker inverted in some downloads,
+     so an evening message arrives labelled morning. dés vu flips it back for
+     Instagram only — WhatsApp and Telegram timestamps are read verbatim.
+     Mirrors IG_SWAP_AMPM / flip_ampm in des_vu.py; the parity test holds the
+     two implementations together, so change both or neither. */
+  var IG_SWAP_AMPM = true;
+
+  function flipAmPm(ampm) {
+    if (!ampm) return ampm;
+    return (ampm[0].toLowerCase() === "a" ? "p" : "a") + ampm.slice(1);
+  }
+
   function clockParts(str) {
     var t = str.toLowerCase().replace(/\./g, "").trim();
     var ap = /([ap])\s*m\b/.exec(t);
@@ -134,18 +146,21 @@
   var RE_DMY_TEXT = /(\d{1,2})\s+([A-Za-z]{3,9}),?\s+(\d{4})(?:,|\s)+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:([ap])\.?m\.?)?/i;
   var RE_ISO = /(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/;
 
-  function parseTextDate(raw) {
+  /* swapAmPm inverts the marker before the 12-hour conversion. Only the
+     Instagram reader passes it, and only the two 12-hour branches below carry
+     a marker at all, so ISO and Telegram timestamps are never touched. */
+  function parseTextDate(raw, swapAmPm) {
     var s = clean(raw).replace(/\s+UTC[+-]\d{1,2}:?\d{2}\s*$/i, "").trim();
     var m;
     if ((m = RE_ISO.exec(s))) return mkTs(+m[1], +m[2], +m[3], +m[4], +m[5], +m[6] || 0);
     if ((m = RE_TG_DATE.exec(s))) return mkTs(+m[3], +m[2], +m[1], +m[4], +m[5], +m[6] || 0);
     if ((m = RE_MDY_TEXT.exec(s))) {
       var mo = MONTHS[m[1].slice(0, 4).toLowerCase()] || MONTHS[m[1].slice(0, 3).toLowerCase()];
-      if (mo) return mkTs(+m[3], mo, +m[2], hour24(+m[4], m[7]), +m[5], +m[6] || 0);
+      if (mo) return mkTs(+m[3], mo, +m[2], hour24(+m[4], swapAmPm ? flipAmPm(m[7]) : m[7]), +m[5], +m[6] || 0);
     }
     if ((m = RE_DMY_TEXT.exec(s))) {
       var mo2 = MONTHS[m[2].slice(0, 4).toLowerCase()] || MONTHS[m[2].slice(0, 3).toLowerCase()];
-      if (mo2) return mkTs(+m[3], mo2, +m[1], hour24(+m[4], m[7]), +m[5], +m[6] || 0);
+      if (mo2) return mkTs(+m[3], mo2, +m[1], hour24(+m[4], swapAmPm ? flipAmPm(m[7]) : m[7]), +m[5], +m[6] || 0);
     }
     return null;
   }
@@ -277,7 +292,7 @@
       var body = b.querySelector("._a6-p, ._2let");
       var when = b.querySelector("._a6-o, ._2lem");
       if (!who || !when) continue;
-      var ts = parseTextDate(textOf(when));
+      var ts = parseTextDate(textOf(when), IG_SWAP_AMPM);
       if (ts === null) continue;
       var sender = fixMeta(textOf(who));
       // Meta nests the author and timestamp *inside* the body container, so
