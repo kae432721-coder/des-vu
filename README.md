@@ -72,6 +72,7 @@ than copying the single file.
 | `--them` | most frequent other | one label for every other sender |
 | `--gap` | `6` | hours of silence that start a new conversation |
 | `--date-order` | auto | force `DMY` / `MDY` / `YMD` |
+| `--no-ig-ampm-swap` | — | read Instagram am/pm verbatim instead of inverting it |
 | `-o, --output` | `des_vu_archive.html` | where to write the archive |
 | `--json` | — | also dump the raw payload |
 | `--list` | — | print senders and file stats, then stop |
