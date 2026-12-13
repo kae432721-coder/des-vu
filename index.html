@@ -432,7 +432,7 @@
   "use strict";
   var form = document.getElementById("dv-suggest");
   if (!form) return;
-  var TO = "kae432721@gmail.com";
+  var TO = ["kae432721", "gmail.com"].join("@");   // split so scrapers do not lift it from the source
 
   form.addEventListener("submit", function (e) {
     e.preventDefault();
