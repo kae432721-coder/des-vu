@@ -24,6 +24,7 @@
     hitAt: -1,
     collapsed: new Set(),
     expanded: new Set(),
+    rawCaption: new Set(),
     topics: null,
     rows: [],
     total: 0,
@@ -313,6 +314,79 @@
     return "shared a link";
   }
 
+  /* ---- caption de-bloat -------------------------------------------------
+     A shared reel arrives carrying the creator's whole marketing apparatus:
+     hashtag walls, follow-for-more lines, credit chains, tag-a-friend bait.
+     None of that is conversation. It is stripped for DISPLAY ONLY — the
+     payload keeps the raw text, so search, the lexicon and every statistic
+     still see each word, a search hit still shows the untouched caption, and
+     the raw text is one click away. */
+  var RE_PROMO = new RegExp([
+    "follow\\s+(?:@|us\\b|me\\b|for\\b)",
+    "turn\\s+on\\s+(?:post\\s+)?notification",
+    "link\\s+in\\s+(?:my\\s+|our\\s+)?bio",
+    "dm\\s+(?:me\\s+|us\\s+)?(?:for|to)\\b",
+    "(?:credits?|courtesy|cr)\\s*[:\\-]",
+    "(?:all\\s+)?(?:rights|credits?)\\s+(?:go\\s+)?to\\b",
+    "(?:no\\s+)?copyright\\s+(?:infringement|disclaimer)",
+    "tag\\s+(?:someone|a\\s+friend|your|that)",
+    "double\\s*tap\\b",
+    "save\\s+(?:this|it)\\b",
+    "share\\s+(?:this|it)\\s+with",
+    "comment\\s+[\"'\u201c\u2018]?\\w+[\"'\u201d\u2019]?\\s+(?:below|and|to)\\b",
+    "paid\\s+partnership|sponsored\\s+by|promo\\s*code",
+    "use\\s+code\\s+\\w+",
+    "swipe\\s+(?:up|left|right)\\b",
+    "check\\s+(?:out\\s+)?(?:my|our)\\s+(?:bio|link|page)"
+  ].join("|"), "i");
+
+  var RE_TAGGY = /[#@][^\s#@]+/g;
+  var RE_TAIL_TAGS = /(?:\s*#[^\s#]+){2,}\s*$/;
+  var RE_EMOJI_RUN = (function () {
+    try {
+      return new RegExp("(?:\\p{Extended_Pictographic}(?:\\uFE0F|\\p{Emoji_Modifier})?\\s*){4,}", "gu");
+    } catch (e) {
+      return /(?:[\u2600-\u27bf\ud83c-\ud83e][\ud000-\udfff]?\s*){4,}/g;
+    }
+  })();
+
+  function stripLinks(text) {
+    return String(text || "").replace(RE_LINK, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function deBloat(text) {
+    var lines = String(text || "").split(/\r?\n/), kept = [], i, line, tags, bare;
+    for (i = 0; i < lines.length; i++) {
+      line = lines[i].replace(RE_LINK, " ").replace(/\s+/g, " ").trim();
+      if (!line) continue;
+      if (RE_PROMO.test(line)) continue;
+      tags = line.match(RE_TAGGY) || [];
+      bare = line.replace(RE_TAGGY, " ").replace(/\s+/g, " ").trim();
+      // a line that is mostly tags is a wall, not a sentence
+      if (tags.length && !bare) continue;
+      if (tags.length >= 3 && bare.length < line.length / 3) continue;
+      line = line.replace(RE_TAIL_TAGS, "").trim();
+      if (line) kept.push(line);
+    }
+    return kept.join(" ").replace(RE_EMOJI_RUN, " ").replace(/\s+/g, " ").trim();
+  }
+
+  var captionCache = new Map();
+  function cleanCaption(i, text) {
+    if (captionCache.has(i)) return captionCache.get(i);
+    var v = deBloat(text);
+    if (captionCache.size > 4000) captionCache.clear();
+    captionCache.set(i, v);
+    return v;
+  }
+
+  /* Offered only when de-bloating actually removed something. */
+  function rawToggle(i, text, showRaw) {
+    if (cleanCaption(i, text) === stripLinks(text)) return "";
+    return ' <button class="dv-more" data-raw="' + i + '">' +
+      (showRaw ? "hide raw caption" : "raw caption") + "</button>";
+  }
+
   /* A shared reel carries its whole caption. Printing it in full buries the
      conversation, so it collapses to the label and an opening fragment — the
      text itself is untouched in the payload, so search still finds it, and a
@@ -320,20 +394,26 @@
   function messageBody(m, i) {
     var text = m[5] || "";
     var share = (m[4] & F_SHARE) !== 0;
+    var showRaw = S.rawCaption.has(i);
+
     if (!isCollapsible(m)) {
       if (!share) return highlight(text);
       // short caption: keep it, but swap the bare permalink for the label
-      var rest = text.replace(RE_LINK, " ").replace(/\s+/g, " ").trim();
+      var rest = showRaw ? stripLinks(text) : cleanCaption(i, text);
       return '<span class="dv-share">' + esc(shareLabel(text)) + "</span>" +
-        (rest ? '<span class="dv-share__peek">' + highlight(rest) + "</span>" : "");
+        (rest ? '<span class="dv-share__peek">' + highlight(rest) + "</span>" : "") +
+        rawToggle(i, text, showRaw);
     }
 
     var hit = S.query && text.toLowerCase().indexOf(S.query) !== -1;
     if (S.expanded.has(i) || hit) {
-      return highlight(text) +
+      // a search hit always shows the untouched caption, so the match is visible
+      var full = (share && !showRaw && !hit) ? cleanCaption(i, text) : text;
+      return highlight(full) +
+        (share && !hit ? rawToggle(i, text, showRaw) : "") +
         ' <button class="dv-more" data-more="' + i + '">show less</button>';
     }
-    var peek = text.replace(RE_LINK, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+    var peek = (share ? cleanCaption(i, text) : stripLinks(text)).slice(0, 80);
     var label = share ? shareLabel(text) : "long message";
     return '<span class="dv-share' + (share ? "" : " dv-share--plain") + '">' + esc(label) + "</span>" +
       (peek ? '<span class="dv-share__peek">' + esc(peek) + "…</span>" : "") +
@@ -1250,6 +1330,15 @@
         S.expanded.has(mi) ? S.expanded.delete(mi) : S.expanded.add(mi);
         S.measured.delete("m" + mi); S.measured.delete("m" + mi + "g");
         S.measured.delete("m" + mi + "c"); S.measured.delete("m" + mi + "gc");
+        buildRows();
+        return;
+      }
+      var raw = t.closest && t.closest("[data-raw]");
+      if (raw) {
+        var ri = +raw.dataset.raw;
+        S.rawCaption.has(ri) ? S.rawCaption.delete(ri) : S.rawCaption.add(ri);
+        S.measured.delete("m" + ri); S.measured.delete("m" + ri + "g");
+        S.measured.delete("m" + ri + "c"); S.measured.delete("m" + ri + "gc");
         buildRows();
         return;
       }
