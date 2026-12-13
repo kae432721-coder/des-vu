@@ -28,7 +28,7 @@ import zipfile
 from datetime import datetime
 from html.parser import HTMLParser
 
-VERSION = "3.1.0"
+VERSION = "3.1.2"
 
 P_WP, P_IG, P_TG = 0, 1, 2
 F_MEDIA, F_DELETED, F_SHARE = 1, 2, 4
@@ -127,6 +127,19 @@ def wall_clock(epoch):
     return calendar.timegm(dt.timetuple())
 
 
+# Instagram's own exports print the am/pm marker inverted in some downloads,
+# so an evening message arrives labelled morning. dés vu flips it back for
+# Instagram only — WhatsApp and Telegram timestamps are read verbatim.
+# --no-ig-ampm-swap turns this off if a future export is printed correctly.
+IG_SWAP_AMPM = True
+
+
+def flip_ampm(ampm):
+    if not ampm:
+        return ampm
+    return ("p" if ampm[0].lower() == "a" else "a") + ampm[1:]
+
+
 def hour24(hour, ampm):
     if not ampm:
         return hour
@@ -212,8 +225,13 @@ RE_DMY = re.compile(
 RE_TZ_SUFFIX = re.compile(r"\s+UTC[+-]\d{1,2}:?\d{2}\s*$", re.I)
 
 
-def parse_text_date(raw):
-    """Timestamps as printed by Instagram and Telegram HTML exports."""
+def parse_text_date(raw, swap_ampm=False):
+    """Timestamps as printed by Instagram and Telegram HTML exports.
+
+    swap_ampm inverts the am/pm marker before the 12-hour conversion; only
+    the Instagram reader passes it, and only the two 12-hour branches below
+    carry a marker at all, so ISO and Telegram timestamps are never touched.
+    """
     text = RE_TZ_SUFFIX.sub("", clean(raw).strip())
 
     found = RE_ISO.search(text)
@@ -231,14 +249,16 @@ def parse_text_date(raw):
         g = found.groups()
         month = MONTHS.get(g[0][:4].lower()) or MONTHS.get(g[0][:3].lower())
         if month:
-            return make_ts(int(g[2]), month, int(g[1]), hour24(int(g[3]), g[6]), int(g[4]), int(g[5] or 0))
+            marker = flip_ampm(g[6]) if swap_ampm else g[6]
+            return make_ts(int(g[2]), month, int(g[1]), hour24(int(g[3]), marker), int(g[4]), int(g[5] or 0))
 
     found = RE_DMY.search(text)
     if found:
         g = found.groups()
         month = MONTHS.get(g[1][:4].lower()) or MONTHS.get(g[1][:3].lower())
         if month:
-            return make_ts(int(g[2]), month, int(g[0]), hour24(int(g[3]), g[6]), int(g[4]), int(g[5] or 0))
+            marker = flip_ampm(g[6]) if swap_ampm else g[6]
+            return make_ts(int(g[2]), month, int(g[0]), hour24(int(g[3]), marker), int(g[4]), int(g[5] or 0))
 
     return None
 
@@ -464,7 +484,7 @@ def parse_instagram_html(source):
     out = []
     for record in parser.records:
         when = BlockParser.text(record, "when")
-        ts = parse_text_date(when)
+        ts = parse_text_date(when, IG_SWAP_AMPM)
         if ts is None:
             continue
         sender = fix_meta(BlockParser.text(record, "who"))
@@ -842,7 +862,12 @@ def main(argv=None):
     parser.add_argument("--list", action="store_true",
                         help="list sender names and file stats, then stop")
     parser.add_argument("--quiet", action="store_true", help="only print the output path")
+    parser.add_argument("--no-ig-ampm-swap", dest="ig_ampm_swap", action="store_false",
+                        help="read Instagram am/pm markers verbatim instead of inverting them")
     args = parser.parse_args(argv)
+
+    global IG_SWAP_AMPM
+    IG_SWAP_AMPM = args.ig_ampm_swap
 
     files = discover(args.input)
     if not files:
