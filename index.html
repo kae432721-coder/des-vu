@@ -7,7 +7,7 @@
 <title>dés vu — chat archive &amp; temporal intelligence</title>
 <meta name="description" content="Turn years of WhatsApp, Instagram and Telegram exports into one searchable, analysed archive. Everything runs in your browser; nothing is uploaded.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90' font-family='Georgia,serif' font-style='italic' fill='%23e0b074'>d</text></svg>">
-<link rel="stylesheet" href="assets/desvu.css?v=3.1.0">
+<link rel="stylesheet" href="assets/desvu.css?v=3.1.2">
 </head>
 <body>
 
@@ -20,6 +20,8 @@
       <span class="dv-wordmark" style="font-size:var(--step-2)">dés vu</span>
       <div style="display:flex;gap:8px">
         <a class="dv-btn dv-btn--sm dv-btn--ghost" id="lnk-repo" href="#cli">Command line</a>
+        <a class="dv-btn dv-btn--sm" id="lnk-coffee" href="https://buymeacoffee.com/neverine"
+           target="_blank" rel="noopener noreferrer" title="Buy me a coffee">☕ Coffee</a>
         <button class="dv-btn dv-btn--sm" id="theme-toggle" title="Toggle light and dark" aria-label="Toggle theme">◐</button>
       </div>
     </div>
@@ -100,18 +102,6 @@
       </div>
     </div>
 
-    <section class="dv-card dv-card--spot" id="cli" style="margin-top:32px">
-      <h2 class="dv-card__title">From the command line</h2>
-      <p class="dv-card__sub">Identical output, no browser needed — Python 3.8+, standard library only</p>
-      <pre style="overflow-x:auto;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;font-family:var(--font-mono);font-size:var(--step--1);line-height:1.6"><code>python des_vu.py -i ~/Chat \
-  --me "My WA Name" "my_ig_handle" "My TG Alias" \
-  --my-alias "You" --them "Them" \
-  --gap 6 -o archive.html</code></pre>
-      <p style="color:var(--text-2);font-size:var(--step--1);margin-top:10px">
-        Run it with no <code>--me</code> first: it prints every sender name it found, so you can copy yours in.
-      </p>
-    </section>
-
     <div class="dv-two" id="support" style="margin-top:32px">
 
       <section class="dv-card dv-card--spot">
@@ -156,8 +146,24 @@
 
     </div>
 
+    <section class="dv-card dv-card--spot" id="cli" style="margin-top:32px">
+      <h2 class="dv-card__title">From the command line</h2>
+      <p class="dv-card__sub">Identical output, no browser needed — Python 3.8+, standard library only</p>
+      <pre style="overflow-x:auto;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;font-family:var(--font-mono);font-size:var(--step--1);line-height:1.6"><code>python des_vu.py -i ~/Chat \
+  --me "My WA Name" "my_ig_handle" "My TG Alias" \
+  --my-alias "You" --them "Them" \
+  --gap 6 -o archive.html</code></pre>
+      <p style="color:var(--text-2);font-size:var(--step--1);margin-top:10px">
+        Run it with no <code>--me</code> first: it prints every sender name it found, so you can copy yours in.
+      </p>
+    </section>
+
     <footer class="dv-foot">
       <span>dés vu — curated memory &amp; temporal chat intelligence</span>
+      <span>
+        <a href="#support">Suggest a change</a> ·
+        <a href="https://buymeacoffee.com/neverine" target="_blank" rel="noopener noreferrer">Buy me a coffee</a>
+      </span>
       <span>Runs entirely on-device</span>
     </footer>
   </div>
@@ -165,9 +171,9 @@
 
 <div id="dv-app-root"></div>
 
-<script src="assets/engine.js?v=3.1.0"></script>
-<script src="assets/analyze.js?v=3.1.1"></script>
-<script src="assets/ui.js?v=3.1.1"></script>
+<script src="assets/engine.js?v=3.1.2"></script>
+<script src="assets/analyze.js?v=3.1.2"></script>
+<script src="assets/ui.js?v=3.1.2"></script>
 <script>
 (function () {
   "use strict";
@@ -363,10 +369,10 @@
     try {
       var payload = buildPayload();
       var parts = await Promise.all([
-        fetch("assets/desvu.css?v=3.1.0").then(function (r) { return r.text(); }),
-        fetch("assets/analyze.js?v=3.1.1").then(function (r) { return r.text(); }),
-        fetch("assets/ui.js?v=3.1.1").then(function (r) { return r.text(); }),
-        fetch("assets/archive.tpl.html?v=3.1.0").then(function (r) { return r.text(); })
+        fetch("assets/desvu.css?v=3.1.2").then(function (r) { return r.text(); }),
+        fetch("assets/analyze.js?v=3.1.2").then(function (r) { return r.text(); }),
+        fetch("assets/ui.js?v=3.1.2").then(function (r) { return r.text(); }),
+        fetch("assets/archive.tpl.html?v=3.1.2").then(function (r) { return r.text(); })
       ]);
       var html = parts[3]
         .replace("/*__CSS__*/", function () { return parts[0]; })
